@@ -109,6 +109,32 @@ def cross_midnight_shift(db):
 
 
 @pytest.fixture()
+def all_day_test_shift(db):
+    """Provide a deterministic shift window to tests that start kiosk work.
+
+    The kiosk correctly rejects starts outside configured shifts. These tests
+    exercise scan/start contracts, not the shop calendar, so give the isolated
+    test DB a temporary all-day shift rather than depending on wall-clock time
+    being inside the default DAY/NIGHT windows.
+    """
+    import uuid
+    code = f'TEST-ALL-DAY-{uuid.uuid4().hex[:8]}'
+    with db.cursor() as cur:
+        cur.execute("""INSERT INTO work_shifts
+            (code,name,timezone,anchor_start,anchor_end,cross_midnight,target_minutes,
+             working_weekdays,sort_order,active)
+            VALUES(%s,'Test All Day','Asia/Ho_Chi_Minh','00:00','00:00',TRUE,1440,
+                   '{0,1,2,3,4,5,6}',-1,TRUE) RETURNING id""", (code,))
+        shift_id = cur.fetchone()['id']
+        cur.execute("""INSERT INTO work_shift_intervals
+            (shift_id,interval_type,start_minute,end_minute,label,sort_order)
+            VALUES(%s,'WORK',0,1440,'All day',0)""", (shift_id,))
+    yield {'id': shift_id, 'code': code}
+    with db.cursor() as cur:
+        cur.execute('DELETE FROM work_shifts WHERE id=%s', (shift_id,))
+
+
+@pytest.fixture()
 def seeded_factory(db):
     """Create a minimal deterministic factory graph and remove it after each test."""
     suffix = datetime.now(timezone.utc).strftime('%H%M%S%f')

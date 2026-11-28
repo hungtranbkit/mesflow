@@ -76,7 +76,11 @@ sidebarOverlay.onclick=closeMobileSidebar;
 // aria-expanded nào, người đọc màn hình chỉ nghe thấy một cái nút không trạng thái.
 function setGroupOpen(group,open){group.classList.toggle('open',open);group.querySelector('.sidebar-group-trigger')?.setAttribute('aria-expanded',String(open))}
 function closeNavMenus(except=null){document.querySelectorAll('.sidebar-group.open').forEach(x=>{if(x!==except)setGroupOpen(x,false)})}
-for(const group of menu){
+// UI consolidation P1: opt-in canonical 11-screen sidebar (?ui_refactor=1, see
+// core/canonical-nav.js). Flag off = the legacy loop below, byte-for-byte.
+const canonicalNav=window.MFCanonicalNav?.enabled?window.MFCanonicalNav:null;
+if(canonicalNav)canonicalNav.mount({nav,canOpenPage,openPage,navIcon,closeMobileSidebar});
+else for(const group of menu){
   if(group.page){
     if(!canOpenPage(group.page))continue;
     const b=document.createElement('button');b.className='sidebar-item nav-item';b.dataset.page=group.page;b.type='button';b.innerHTML=`<span class="sidebar-item-icon">${navIcon(group.page)}</span><span class="sidebar-item-label">${group.label}</span>`;b.title=group.label;b.onclick=()=>{closeNavMenus();closeMobileSidebar();AppNav.reset();AppNav.clearReturnContext();openPage(group.page,b)};nav.appendChild(b);continue;
@@ -121,7 +125,7 @@ document.getElementById('logout').onclick=async()=>{await fetch('/api/auth/logou
 const PAGE_RENDERERS={};
 window.registerPage=(id,render)=>{PAGE_RENDERERS[id]=render};
 function setActive(btn){document.body.dataset.page=btn?.dataset?.page||'';document.querySelectorAll('.nav-item,.sidebar-sub-item,.sidebar-group-trigger').forEach(x=>x.classList.remove('active'));document.querySelectorAll('.sidebar-group').forEach(x=>x.classList.remove('has-active'));if(btn){btn.classList.add('active');const group=btn.closest('.sidebar-group');if(group){group.classList.add('has-active');setGroupOpen(group,true);group.querySelector('.sidebar-group-trigger')?.classList.add('active')}}}
-async function openPage(id,btn,{historyMode='push'}={}){if(!canOpenPage(id)){content.innerHTML='<div class="empty danger"><b>Không có quyền truy cập</b><span>Liên hệ Admin để được cấp quyền cho màn hình này.</span></div>';return}if(document.body.dataset.page==='templates'&&id!=='templates'&&templateUi?.dirty&&!confirm('Template có thay đổi chưa lưu. Rời màn hình và bỏ thay đổi?'))return;
+async function openPage(id,btn,{historyMode='push'}={}){if(canonicalNav)id=canonicalNav.renderTarget(id,canOpenPage);if(!canOpenPage(id)){content.innerHTML='<div class="empty danger"><b>Không có quyền truy cập</b><span>Liên hệ Admin để được cấp quyền cho màn hình này.</span></div>';return}if(document.body.dataset.page==='templates'&&id!=='templates'&&templateUi?.dirty&&!confirm('Template có thay đổi chưa lưu. Rời màn hình và bỏ thay đổi?'))return;
   // Every top-level page gets a stable `?page=` URL from this single place
   // (was previously only set ad hoc by a few sidebar sub-items), so Back/
   // Forward and refresh/deep-link work the same for every screen. `historyMode`
@@ -145,7 +149,7 @@ async function openPage(id,btn,{historyMode='push'}={}){if(!canOpenPage(id)){con
   // openPage. Chỉ `date` bị xoá -- `tab` và `po_id` không phụ thuộc ngày nên
   // giữ nguyên hành vi cũ.
   if(historyMode==='push'&&id==='dashboard')AppNav.setQuery({date:null});
-  if(historyMode!=='none'){const samePage=new URLSearchParams(location.search).get('page')===id;AppNav.setPageUrl(id,{replace:historyMode==='replace'||samePage})}
+  if(historyMode!=='none'){const samePage=new URLSearchParams(location.search).get('page')===id;AppNav.setPageUrl(id,{replace:historyMode==='replace'||samePage});if(canonicalNav)canonicalNav.syncUrl(id)}
   // Rời màn = mọi request ĐỌC của màn cũ trở nên vô nghĩa. Bỏ chúng NGAY,
   // trước khi màn mới bắt đầu vẽ: một phản hồi về muộn chỉ còn hai khả năng,
   // vẽ đè lên màn mới hoặc dựng khối lỗi cho màn người dùng đã rời khỏi --
@@ -156,7 +160,8 @@ async function openPage(id,btn,{historyMode='push'}={}){if(!canOpenPage(id)){con
   if(leavingPage&&leavingPage!==id)MFNet.abortGroup(leavingPage);
   // Các callback "online trở lại thì tự nạp lại" thuộc về màn cũ.
   MFNet.clearReconnect();
-  setActive(btn||document.querySelector(`[data-page="${id}"]`));
+  if(canonicalNav){setActive(canonicalNav.activeButton(id));canonicalNav.afterActive(id)}
+  else setActive(btn||document.querySelector(`[data-page="${id}"]`));
   // Pages that live in their own pages/*.js file register here instead of
   // monkey-patching openPage. Two of them used to do exactly that
   // (`const prev=openPage; openPage=(id,btn)=>...`), which silently dropped
@@ -164,7 +169,7 @@ async function openPage(id,btn,{historyMode='push'}={}){if(!canOpenPage(id)){con
   // so Production Trace and Báo cáo năng suất had no URL of their own at
   // all, the very gap the rest of this function exists to close.
   if(PAGE_RENDERERS[id])return PAGE_RENDERERS[id]();
-  if(id==='overview')return renderOverview();if(id==='dashboard')return renderDashboard();if(id==='production-schedule')return renderProductionSchedule();if(id==='session-management')return renderSessionManagement();if(id==='session-exceptions')return renderSessionExceptions();if(id==='templates')return renderTemplates();if(id==='production-orders')return renderProductionOrders();if(id==='employees')return renderEmployees();if(id==='qr-print')return renderQrPrintCenter();if(id==='equipment')return renderEquipment();if(resources[id])return renderResource(id);if(id==='sessions')return renderSimple('Phiên làm việc','/api/work-sessions');if(id==='qc')return renderSimple('QC Inspections','/api/qc/inspections');if(id==='kiosk-events')return renderSimple('Kiosk Events','/api/kiosk-events');if(id==='notifications')return renderSimple('Thông báo','/api/notifications');if(id==='audit')return renderSimple('Audit Logs','/api/audit-logs');if(id==='kpi-employees')return renderSimple('KPI nhân viên','/api/kpi/employees');if(id==='kpi-operations')return renderSimple('KPI Operation','/api/kpi/operations');if(id==='users')return renderUsers();if(id==='working-calendar')return renderWorkingCalendar();if(id==='monitoring')return renderMonitoring();if(id==='kiosk-management')return renderKioskManagement();if(id==='system-logs')return renderSystemLogs();if(id==='business-audit')return renderBusinessAudit();if(id==='tutorials')return renderTutorials();if(id==='system-overview')return renderSystemOverview();if(id==='system-errors')return renderSystemErrors();if(id==='system-logs-it')return renderSystemLogsIT();if(id==='system-services')return renderSystemServices();if(id==='system-diagnostics')return renderSystemDiagnostics();if(id==='system-audit')return renderSystemAudit();
+  if(id==='overview')return renderOverview();if(id==='dashboard')return renderDashboard();if(id==='production-schedule')return renderProductionSchedule();if(id==='session-management')return renderSessionManagement();if(id==='session-exceptions')return renderSessionExceptions();if(id==='templates')return renderTemplates();if(id==='production-orders')return renderProductionOrders();if(id==='employees')return renderEmployees();if(id==='qr-print')return renderQrPrintCenter();if(id==='equipment')return renderEquipment();if(resources[id])return renderResource(id);if(id==='sessions')return renderSimple('Phiên làm việc','/api/work-sessions');if(id==='qc')return renderSimple('QC Inspections','/api/qc/inspections');if(id==='kiosk-events')return renderSimple('Kiosk Events','/api/kiosk-events');if(id==='notifications')return renderSimple('Thông báo','/api/notifications');if(id==='audit')return renderSimple('Audit Logs','/api/audit-logs');if(id==='kpi-employees')return renderSimple('KPI nhân viên','/api/kpi/employees');if(id==='users')return renderUsers();if(id==='working-calendar')return renderWorkingCalendar();if(id==='monitoring')return renderMonitoring();if(id==='kiosk-management')return renderKioskManagement();if(id==='system-logs')return renderSystemLogs();if(id==='business-audit')return renderBusinessAudit();if(id==='tutorials')return renderTutorials();if(id==='system-overview')return renderSystemOverview();if(id==='system-errors')return renderSystemErrors();if(id==='system-logs-it')return renderSystemLogsIT();if(id==='system-services')return renderSystemServices();if(id==='system-diagnostics')return renderSystemDiagnostics();if(id==='system-audit')return renderSystemAudit();
   // Không nhánh nào khớp. Trước đây hàm này rơi ra ngoài mà không vẽ gì --
   // màn hình trắng trơn, không thông báo, không lỗi. Đó là thứ đường
   // ?page=esp-ota để lại sau khi gỡ nhánh chết của nó: đổi một
@@ -189,7 +194,7 @@ async function openPage(id,btn,{historyMode='push'}={}){if(!canOpenPage(id)){con
 // whatever's on screen for no reason.
 window.addEventListener('popstate',()=>{
   const params=new URLSearchParams(location.search);
-  const id=params.get('page')||'overview';
+  const id=canonicalNav?canonicalNav.resolveLocation(params,canOpenPage).page:(params.get('page')||'overview');
   if(id===document.body.dataset.page){
     // Cùng trang, nhưng một màn con có thể vừa mở ra hoặc vừa đóng lại. Không
     // xử lý ở đây thì Back từ chi tiết PO chẳng làm gì cả (URL đổi, màn hình
@@ -2189,16 +2194,20 @@ async function renderTutorials(){
       </div>
     </div>
   </div>`;attachGuideTabs('mesflow');
+  const tutorialShell=content.querySelector('.tutorial-shell');
   let items=[];
   try{
     const response=await fetch('/tutorials/manifest.json',{credentials:'same-origin',cache:'no-store'});
     if(!response.ok)throw new Error('Video hướng dẫn chưa được publish.');
     const manifest=await response.json();items=(manifest.videos||manifest.items||[]).sort((a,b)=>Number(a.order||0)-Number(b.order||0)).map(x=>({...x,url:'/tutorials/'+x.file}));
   }catch(e){
+    if(!tutorialShell.isConnected)return;
     document.getElementById('tutorialEmpty').hidden=false;
     document.getElementById('tutorialEmpty').querySelector('span').textContent=e.message||'Không đọc được thư viện hướng dẫn';
     return;
   }
+  // A tab/page change removes this render's shell while its fetch is pending.
+  if(!tutorialShell.isConnected)return;
   const grid=document.getElementById('tutorialGrid'),empty=document.getElementById('tutorialEmpty');
   const cat=document.getElementById('tutorialCategory'),search=document.getElementById('tutorialSearch');
   [...new Set(items.map(x=>x.category||'Khác'))].sort().forEach(x=>cat.insertAdjacentHTML('beforeend',`<option value="${esc(x)}">${esc(x)}</option>`));
@@ -2298,25 +2307,74 @@ window.resetUserPassword=(id,username)=>{const box=document.createElement('div')
 function changeOwnPasswordModal(){const box=document.createElement('div');box.className='modal-backdrop';box.innerHTML=`<div class="modal"><h2>Đổi mật khẩu của tôi</h2><form><label>Mật khẩu hiện tại<input name="current_password" type="password" required></label><label>Mật khẩu mới<input name="new_password" type="password" minlength="8" required></label><label>Nhập lại mật khẩu mới<input name="confirm_password" type="password" minlength="8" required></label><div class="modal-actions"><button type="button" class="btn" id="cancel">Hủy</button><button class="btn primary">Đổi mật khẩu</button></div></form></div>`;document.body.appendChild(box);box.querySelector('#cancel').onclick=()=>box.remove();box.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.target;if(f.new_password.value!==f.confirm_password.value)return alert('Mật khẩu nhập lại không khớp');try{await api('/api/auth/change-password',{method:'POST',body:JSON.stringify({current_password:f.current_password.value,new_password:f.new_password.value})});box.remove();toast('Đã đổi mật khẩu')}catch(err){alert(err.message)}}}
 
 
+function kioskDisplayNumber(kiosk){
+  const value=kiosk.display_number;
+  return Number.isInteger(value)&&value>=1&&value<=2147483647?String(value).padStart(2,'0'):'';
+}
+function kioskDisplayLabel(kiosk){
+  const name=kiosk.device_name&&kiosk.device_name!==kiosk.device_uuid?kiosk.device_name:'Kiosk',number=kioskDisplayNumber(kiosk);
+  return number?name+' · '+number:name;
+}
+function kioskIdentityDetails(kiosk){
+  return `<details class="kiosk-identity-details"><summary>Thông tin kỹ thuật</summary><small>UUID: ${esc(kiosk.device_uuid||'—')}</small></details>`;
+}
+
 async function renderKioskManagement(){
   title.textContent='Quản lý trạm Kiosk';subtitle.textContent='Đăng ký thiết bị, theo dõi online/offline, action log và lỗi theo từng trạm';
   content.innerHTML=`<div class="page-shell">
   <div class="page-header"><div id="kmSummary" class="daily-kpis kiosk-kpis"></div><div class="page-header-actions"><button class="btn" id="kmReload">Làm mới</button></div></div>
-  ${MFUI.filterBar({content:'<label><span>Tìm nhanh</span><input id="kmSearch" placeholder="Tìm device, tên, trạm, IP, firmware..."></label><label><span>Trạng thái</span><select id="kmState"><option value="">Tất cả trạng thái</option><option value="online">Online</option><option value="offline">Offline</option><option value="error">Có lỗi</option><option value="PENDING">Chờ duyệt</option><option value="DISABLED">Đã khóa</option></select></label>'})}
+  ${MFUI.filterBar({content:'<label><span>Tìm nhanh</span><input id="kmSearch" placeholder="Tìm mã máy, tên, trạm, IP, firmware..."></label><label><span>Trạng thái</span><select id="kmState"><option value="">Tất cả trạng thái</option><option value="online">Online</option><option value="offline">Offline</option><option value="error">Có lỗi</option><option value="PENDING">Chờ duyệt</option><option value="DISABLED">Đã khóa</option></select></label>'})}
   <section class="content-panel"><div class="content-panel-head"><div><h3>Kiosk theo bộ lọc</h3></div></div><div class="content-panel-body" id="kmList">Đang tải...</div></section>
   <div class="panel" id="kmDetail"><div class="empty">Chọn một kiosk để xem action timeline.</div></div>
 </div>`;
-  let data={kiosks:[]};
+  let data={kiosks:[]},selectedDevice='';
   const draw=()=>{
-    const q=(document.getElementById('kmSearch').value||'').toLowerCase(),f=document.getElementById('kmState').value;
-    let rows=(data.kiosks||[]).filter(x=>JSON.stringify(x).toLowerCase().includes(q));
+    const q=(document.getElementById('kmSearch').value||'').trim().toLowerCase(),f=document.getElementById('kmState').value;
+    const kiosks=data.kiosks||[],exact=/^\d+$/.test(q)?kiosks.filter(x=>kioskDisplayNumber(x)&&x.display_number===Number(q)):[];
+    // Prefer the permanent machine number; retain station/name searching
+    // when a numeric query has no exact machine-number match.
+    let rows=exact.length?exact:kiosks.filter(x=>JSON.stringify(x).toLowerCase().includes(q));
     if(f==='online')rows=rows.filter(x=>x.online);else if(f==='offline')rows=rows.filter(x=>!x.online);else if(f==='error')rows=rows.filter(x=>Number(x.open_error_count||0)>0||x.last_error);else if(f)rows=rows.filter(x=>x.status===f);
-    document.getElementById('kmList').innerHTML=rows.length?`<div class="kiosk-grid">${rows.map(x=>`<article class="kiosk-card ${x.online?'online':'offline'} ${x.open_error_count||x.offline_conflict_count?'has-error':''}" data-device="${esc(x.device_uuid)}"><div class="kiosk-card-head"><div><b>${esc(x.device_name||x.device_uuid)}</b><small>${esc(x.device_uuid)}</small></div><span class="badge ${x.online?'ok':'muted'}">${x.online?'Online':'Offline'}</span>${x.generation_stale?'<span class="badge warn" title="Chưa đối chiếu (DR reconciliation) với generation hiện tại của server">Đang đối chiếu DR</span>':''}</div><div class="kiosk-meta"><span>Trạm: <b>${esc(x.station_code||'Chưa gán')}</b></span><span>UI: ${esc(x.ui_state||'UNKNOWN')}</span><span>Firmware: ${esc(x.firmware_version||'—')}</span><span>IP: ${esc(x.last_ip||'—')}</span><span>Wi-Fi: ${x.wifi_rssi??'—'} dBm</span><span>Chờ đồng bộ: ${x.queue_size||0}</span><span>Đã đồng bộ offline: ${x.offline_synced_count||0}</span><span>Xung đột offline: ${x.offline_conflict_count||0}</span><span>Trùng lặp (replay): ${x.duplicate_replay_count||0}</span><span>Sequence gần nhất: ${x.last_sequence_received||0}</span><span>Replay sau DR: ${x.reconcile_replay_count||0}</span><span>Lần đồng bộ cuối: ${x.last_offline_sync_at?fmt(x.last_offline_sync_at):'—'}</span></div>${x.last_error?`<div class="kiosk-last-error">${esc(x.last_error)}</div>`:''}<footer><small>Heartbeat ${x.last_heartbeat_at?fmt(x.last_heartbeat_at):'chưa có'}</small><b>${x.open_error_count||0} lỗi mở</b>${x.status==='PENDING'?`<button class="btn mini primary" type="button" data-usb-provision="${Number(x.id)}" data-device="${esc(x.device_uuid)}">Nạp tự động qua USB</button>`:''}${x.status==='PENDING'&&x.enrollment_code?`<button class="btn mini primary" type="button" data-enroll="${Number(x.id)}" data-code="${esc(x.enrollment_code)}" data-requested="${esc(x.enroll_station_code||'')}" data-device="${esc(x.device_uuid)}">${x.enrollment_window_open?'Đã duyệt · chờ kiosk nhận':'Duyệt đăng ký'} · ${esc(x.enrollment_code)}</button>`:''}<button class="btn mini" type="button" data-issue-token="${Number(x.id)}" data-station="${x.station_id||''}" data-device="${esc(x.device_uuid)}">Cấp token</button></footer></article>`).join('')}</div>`:'<div class="empty">Không có kiosk phù hợp.</div>';
+    document.getElementById('kmList').innerHTML=rows.length?`<div class="kiosk-grid">${rows.map(x=>`<article class="kiosk-card ${x.online?'online':'offline'} ${x.open_error_count||x.offline_conflict_count?'has-error':''}" data-device="${esc(x.device_uuid)}"><div class="kiosk-card-head"><div><b class="kiosk-device-label">${esc(kioskDisplayLabel(x))}</b></div><span class="badge ${x.online?'ok':'muted'}">${x.online?'Online':'Offline'}</span>${x.generation_stale?'<span class="badge warn" title="Chưa đối chiếu (DR reconciliation) với generation hiện tại của server">Đang đối chiếu DR</span>':''}</div><div class="kiosk-meta"><span>Trạm: <b>${esc(x.station_code||'Chưa gán')}</b></span><span>UI: ${esc(x.ui_state||'UNKNOWN')}</span><span>Firmware: ${esc(x.firmware_version||'—')}</span><span>IP: ${esc(x.last_ip||'—')}</span><span>Wi-Fi: ${x.wifi_rssi??'—'} dBm</span><span>Chờ đồng bộ: ${x.queue_size||0}</span><span>Đã đồng bộ offline: ${x.offline_synced_count||0}</span><span>Xung đột offline: ${x.offline_conflict_count||0}</span><span>Trùng lặp (replay): ${x.duplicate_replay_count||0}</span><span>Sequence gần nhất: ${x.last_sequence_received||0}</span><span>Replay sau DR: ${x.reconcile_replay_count||0}</span><span>Lần đồng bộ cuối: ${x.last_offline_sync_at?fmt(x.last_offline_sync_at):'—'}</span></div>${kioskIdentityDetails(x)}${x.last_error?`<div class="kiosk-last-error">${esc(x.last_error)}</div>`:''}<footer><small>Heartbeat ${x.last_heartbeat_at?fmt(x.last_heartbeat_at):'chưa có'}</small><b>${x.open_error_count||0} lỗi mở</b>${x.status==='PENDING'&&x.enrollment_code?`<button class="btn mini primary" type="button" data-enroll="${Number(x.id)}" data-code="${esc(x.enrollment_code)}" data-requested="${esc(x.enroll_station_code||'')}" data-device="${esc(x.device_uuid)}">${x.enrollment_window_open?'Đã duyệt · chờ kiosk nhận':'Duyệt đăng ký'} · ${esc(x.enrollment_code)}</button>`:''}${x.status==='PENDING'?`<button class="btn mini primary" type="button" data-usb-provision="${Number(x.id)}" data-device="${esc(x.device_uuid)}">Nạp tự động qua USB</button>`:''}<button class="btn mini" type="button" data-rename-kiosk="${Number(x.id)}">Đổi tên</button><button class="btn mini" type="button" data-issue-token="${Number(x.id)}" data-station="${x.station_id||''}" data-device="${esc(x.device_uuid)}">Cấp token</button></footer></article>`).join('')}</div>`:'<div class="empty">Không có kiosk phù hợp.</div>';
     document.querySelectorAll('.kiosk-card').forEach(el=>el.onclick=()=>show(el.dataset.device));
+    document.querySelectorAll('.kiosk-identity-details').forEach(el=>el.onclick=e=>e.stopPropagation());
     // stopPropagation: the whole card is a click target for the timeline.
     document.querySelectorAll('[data-issue-token]').forEach(b=>b.onclick=e=>{e.stopPropagation();issueKioskToken(b.dataset)});
     document.querySelectorAll('[data-enroll]').forEach(b=>b.onclick=e=>{e.stopPropagation();approveKioskEnrollment(b.dataset)});
+    document.querySelectorAll('[data-rename-kiosk]').forEach(b=>b.onclick=e=>{e.stopPropagation();renameKiosk(b.dataset.renameKiosk)});
     document.querySelectorAll('[data-usb-provision]').forEach(b=>b.onclick=e=>{e.stopPropagation();usbProvisionKiosk(b.dataset.usbProvision,b.dataset.device)});
+  };
+
+  const renameKiosk=identityId=>{
+    const kiosk=(data.kiosks||[]).find(x=>Number(x.id)===Number(identityId));
+    if(!kiosk)return;
+    const number=kioskDisplayNumber(kiosk),numberNote=number?'Mã máy: <b>'+esc(number)+'</b>':/^WEB-/i.test(kiosk.device_uuid||'')?'Kiosk trình duyệt không dùng mã máy.':'Mã máy: Chưa cấp';
+    const modal=MFUI.openModal({id:'kioskName',title:'Đổi tên kiosk',size:'MD',
+      content:`<p class="modal-note">Đặt tên dễ nhận biết, ví dụ Máy 1 hoặc Máy cắt 2. Tên được lưu trên MESFlow. ESP có firmware hỗ trợ tên máy sẽ tự đồng bộ khi kết nối.</p>
+        <p class="modal-note">${numberNote}</p>${kioskIdentityDetails(kiosk)}
+        <label class="ui-field" for="knName"><span>Tên kiosk</span><input id="knName" type="text" value="${esc(kiosk.device_name||'')}" maxlength="63" required autocomplete="off" aria-describedby="knHelp knError"></label>
+        <p class="modal-note" id="knHelp">Dùng tên ngắn, dễ nhận biết để đọc trên màn hình kiosk.</p>
+        <p class="modal-inline-error hidden" id="knError" role="alert"></p>`,
+      footer:'<button class="btn" id="knCancel" type="button">Hủy</button><button class="btn primary" id="knSave" type="button">Lưu tên</button>'});
+    const field=modal.root.querySelector('#knName'),error=modal.root.querySelector('#knError'),save=modal.root.querySelector('#knSave');
+    modal.root.querySelector('#knCancel').onclick=()=>modal.close();
+    const submit=async()=>{
+      if(save.disabled)return;
+      const name=field.value.trim();
+      error.classList.add('hidden');
+      if(!name||new TextEncoder().encode(name).length>63||/[\u0000-\u001f\u007f]/u.test(name)){
+        error.textContent=!name?'Nhập tên kiosk.':'Tên quá dài hoặc chứa ký tự không hợp lệ. Hãy dùng tên ngắn hơn.';error.classList.remove('hidden');field.focus();return;
+      }
+      save.disabled=true;
+      try{
+        const result=await api(`/api/kiosk-management/${Number(kiosk.id)}/name`,{method:'PATCH',body:JSON.stringify({device_name:name})});
+        modal.close();toast(result.changed?'Đã đổi tên kiosk':'Tên kiosk không thay đổi');
+        await load();if(selectedDevice===kiosk.device_uuid)await show(selectedDevice);
+      }catch(err){error.textContent=err.message;error.classList.remove('hidden');save.disabled=false;}
+    };
+    save.onclick=submit;
+    field.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();submit();}};
+    requestAnimationFrame(()=>{if(field.isConnected){field.focus();field.select();}});
   };
 
   const usbProvisionKiosk=async(identityId,deviceUuid)=>{
@@ -2356,12 +2414,14 @@ async function renderKioskManagement(){
   // a 6-char code on its screen. Approving opens a 15-minute window for THIS
   // one device; it claims its token itself. No token is shown to the admin.
   const approveKioskEnrollment=async({enroll:identityId,code,requested,device})=>{
+    const kiosk=(data.kiosks||[]).find(x=>Number(x.id)===Number(identityId))||{device_uuid:device},label=kioskDisplayLabel(kiosk);
     let stations=[];
     try{stations=(await api('/api/stations?limit=500')).items||[]}catch(_){stations=[]}
     const options=stations.map(x=>`<option value="${x.id}" ${String(requested||'').toUpperCase()===String(x.code||'').toUpperCase()?'selected':''}>${esc(x.code)} · ${esc(x.name||'')}</option>`).join('');
-    const modal=MFUI.openModal({id:'kioskEnroll',title:`Duyệt kiosk ${device}`,size:'MD',
+    const modal=MFUI.openModal({id:'kioskEnroll',title:`Duyệt kiosk ${label}`,size:'MD',
       content:`<p class="modal-note">Chỉ duyệt khi mã trên màn hình kiosk trùng với mã dưới đây. Kiosk sẽ tự nhận quyền trong 15 phút; quá hạn thì duyệt lại.</p>
         <p class="kiosk-enroll-code" style="font-size:2rem;font-weight:700;letter-spacing:.3em;text-align:center">${esc(code)}</p>
+        ${kioskIdentityDetails(kiosk)}
         <label class="ui-field"><span>Trạm của kiosk${requested?` (kiosk đề nghị: ${esc(requested)})`:''}</span><select id="keStation">${options||'<option value="">Chưa có trạm nào</option>'}</select></label>`,
       footer:`<button class="btn" id="keCancel" type="button">Hủy</button><button class="btn primary" id="keSubmit" type="button" ${stations.length?'':'disabled'}>Mã trùng khớp · Duyệt</button>`});
     modal.root.querySelector('#keCancel').onclick=()=>modal.close();
@@ -2370,7 +2430,7 @@ async function renderKioskManagement(){
       if(!stationId)return alert('Chọn trạm cho kiosk này trước.');
       try{
         const d=await api(`/api/kiosk-management/${Number(identityId)}/approve-enrollment`,{method:'POST',body:JSON.stringify({station_id:stationId})});
-        modal.close();toast(`Đã duyệt ${device}; hiệu lực tới ${fmt(d.approved_until)}`);load();
+        modal.close();toast(`Đã duyệt ${label}; hiệu lực tới ${fmt(d.approved_until)}`);load();
       }catch(err){alert(`Không duyệt được: ${err.message}`)}
     };
   };
@@ -2383,11 +2443,13 @@ async function renderKioskManagement(){
   // says so rather than leaving an admin to discover it by logging a terminal
   // out mid-shift.
   const issueKioskToken=async({issueToken:identityId,station,device})=>{
+    const kiosk=(data.kiosks||[]).find(x=>Number(x.id)===Number(identityId))||{device_uuid:device},label=kioskDisplayLabel(kiosk);
     let stations=[];
     try{stations=(await api('/api/stations?limit=500')).items||[]}catch(_){stations=[]}
     const options=stations.map(x=>`<option value="${x.id}" ${String(station||'')===String(x.id)?'selected':''}>${esc(x.code)} · ${esc(x.name||'')}</option>`).join('');
-    const modal=MFUI.openModal({id:'kioskToken',title:`Cấp token cho ${device}`,size:'MD',
+    const modal=MFUI.openModal({id:'kioskToken',title:`Cấp token cho ${label}`,size:'MD',
       content:`<p class="modal-note">Token là chìa khóa để máy này ghi dữ liệu sản xuất. Cấp token mới sẽ <b>vô hiệu hóa token cũ</b> của chính máy này — máy đang dùng sẽ mất quyền cho tới khi nạp lại.</p>
+        ${kioskIdentityDetails(kiosk)}
         <label class="ui-field"><span>Trạm của kiosk</span><select id="ktStation">${options||'<option value="">Chưa có trạm nào</option>'}</select></label>`,
       footer:`<button class="btn" id="ktCancel" type="button">Hủy</button><button class="btn primary" id="ktSubmit" type="button" ${stations.length?'':'disabled'}>Cấp token</button>`});
     modal.root.querySelector('#ktCancel').onclick=()=>modal.close();
@@ -2416,9 +2478,11 @@ async function renderKioskManagement(){
     return `<article class="event-row ${String(x.severity||'info').toLowerCase()}"><time>${fmt(x.occurred_at)}</time><div><b>${esc(x.event_type)}</b><span>${esc(x.message||'')}</span><small>${esc(x.employee_no||'')} ${esc(x.employee_name||'')} · ${esc(x.operation_code||'')} ${esc(x.operation_name||'')}</small></div><div><span class="badge ${badge}">${esc(x.status)}</span>${resolve}</div></article>`;
   };
   const show=async device=>{
+    selectedDevice=device;
+    const kiosk=(data.kiosks||[]).find(x=>x.device_uuid===device)||{device_uuid:device};
     const box=document.getElementById('kmDetail');box.innerHTML='Đang tải action log...';
     try{const d=await api(`/api/kiosk-management/${encodeURIComponent(device)}/events?limit=300`),rows=d.items||[];
-      box.innerHTML=`<div class="panel-head"><div><h2>Dòng thời gian thao tác · ${esc(device)}</h2><p>Quét mã, bắt đầu/kết thúc phiên làm việc, heartbeat, đồng bộ offline và lỗi phát sinh tại kiosk.</p></div></div>${rows.length?`<div class="event-timeline">${rows.map(eventHtml).join('')}</div>`:'<div class="empty">Kiosk chưa có nhật ký thao tác.</div>'}`;
+      box.innerHTML=`<div class="panel-head"><div><h2>Dòng thời gian thao tác · ${esc(kioskDisplayLabel(kiosk))}</h2><p>Quét mã, bắt đầu/kết thúc phiên làm việc, heartbeat, đồng bộ offline và lỗi phát sinh tại kiosk.</p></div></div>${rows.length?`<div class="event-timeline">${rows.map(eventHtml).join('')}</div>`:'<div class="empty">Kiosk chưa có nhật ký thao tác.</div>'}`;
       box.querySelectorAll('[data-resolve]').forEach(b=>b.onclick=async()=>{const note=prompt('Ghi chú xử lý lỗi:')||'';await api(`/api/kiosk/events/${b.dataset.resolve}/resolve`,{method:'POST',body:JSON.stringify({note})});show(device);load()});
     }catch(e){box.innerHTML=`<div class="empty danger">${esc(e.message)}</div>`}
   };

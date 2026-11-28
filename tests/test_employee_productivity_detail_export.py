@@ -297,7 +297,9 @@ def test_repository_detail_uses_the_same_scope_and_score_as_the_summary():
 
 def test_frontend_single_excel_button_and_print_dialog():
     js = (ROOT / "app/mesflow/web/static/pages/employee-productivity.js").read_text(encoding="utf-8")
-    assert '<button class="btn" id="epExport" type="button">Xuất Excel</button>' in js
+    # Legacy layout: plain .btn; P3 layout: "Xuất Excel" is the one .primary.
+    assert 'id="epExport" type="button">Xuất Excel</button>' in js
+    assert js.count('id="epExport"') == 1
     assert '<button class="btn" id="epPrint" type="button" aria-haspopup="dialog">In</button>' in js
     assert "rowMenu" not in js and "mode=detail" not in js and "'detail'" not in js
     assert "document.getElementById('epExport').onclick = exportExcel;" in js

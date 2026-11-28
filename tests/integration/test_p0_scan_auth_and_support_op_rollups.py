@@ -25,7 +25,8 @@ import requests
 
 from conftest import BASE_URL
 
-pytestmark = pytest.mark.postgres
+pytestmark = [pytest.mark.postgres,
+              pytest.mark.usefixtures('all_day_test_shift')]
 
 
 # ---------------------------------------------------------------- P0-1
