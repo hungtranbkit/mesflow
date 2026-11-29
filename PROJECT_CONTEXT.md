@@ -1,7 +1,7 @@
 # MESFlow project snapshot — 2026-11-29
 
 ## Current source and runtime
-- GitHub `main`: `b50760964dbf247cf54aaf4e252a102a32b344a2`, version `71.0.0.397`; PR #60 merged. Source tree matches PR head `88227d6d0b627c78ae76d7b719d95dbaadcc56d4` exactly. PR #50 is closed as superseded; PR #52 was already closed. No ref/history was deleted.
+- Application release source: `b50760964dbf247cf54aaf4e252a102a32b344a2` (PR #60), version `71.0.0.397`; the application tree matches PR head `88227d6d0b627c78ae76d7b719d95dbaadcc56d4` exactly. Current main has only documentation changes after this source commit; application files remain unchanged. PR #50 is closed as superseded; PR #52 was already closed. No ref/history was deleted.
 - `https://mesflow.net` is served by the verified `PRODUCTION_TEST` target. It now reports healthy `71.0.0.397`, source `b507609`, Alembic head `0058_kiosk_usb_provisioning`, image digest `sha256:aefe3f874f9ffc520c049f612f3fade6f0f5b764600245c5642a836d72eeb96d`. No separate `PRODUCTION` target was verified or deployed.
 - PR #60 reconciles the exact deployed `.396` tree with #57/#58/#59, keeps deployed migration `0057_kiosk_display_number` and appends USB provisioning as `0058_kiosk_usb_provisioning`. USB stays disabled: `MESFLOW_KIOSK_PROVISIONER_TOKEN_SHA256` and UUID allowlist are unset; USB status responds 503. Do not enable or configure production credentials without staged hardware acceptance.
 
