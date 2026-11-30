@@ -47,7 +47,7 @@ def test_export_stamps_current_po_number_and_quantity_on_template_source(monkeyp
         'part_code': part_code,
         'part_name': target['_excel_sheet'],
         'part_sort': 0,
-        'op_qr': f"WF|OP|{po['code']}-{operation_code_suffix(part_code, target['code'])}",
+        'op_qr': f'WF|OPID|{op_id}',
         'setup_id': None,
         'setup_code': None,
         'setup_name': None,
@@ -73,9 +73,8 @@ def test_export_stamps_current_po_number_and_quantity_on_template_source(monkeyp
     assert first_sheet['C2'].value == po_code
     assert first_sheet['C3'].value == 105
     assert len(placed) == 1
-    assert placed[0]['payload'] == rows[0]['op_qr']
-    assert 'GHẾ KHÔNG TAY' in placed[0]['payload']
-    assert parse_operation_qr(placed[0]['payload']) == ('OP', rows[0]['code'])
+    assert placed[0]['payload'] == f"WF|OPID|{op_id}"
+    assert parse_operation_qr(placed[0]['payload']) == ('OPID', str(op_id))
     assert target['name'] in ('CẮT LASER', 'LÀM NGUỘI', 'XOẮN CHÂN GHẾ')
 
 
