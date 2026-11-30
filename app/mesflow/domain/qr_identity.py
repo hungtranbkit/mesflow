@@ -123,7 +123,15 @@ def resolve_operation_id(raw: str | None, *, part_id: int | None = None,
     if kind == 'OPID':
         if not key.isdigit():
             raise NotFoundError(f'Mã QR không hợp lệ: {text}')
-        rows = fetch_all('SELECT id FROM operations WHERE id=%s', (int(key),))
+        where = ['id=%s']
+        params: list[object] = [int(key)]
+        if part_id is not None:
+            where.append('part_id=%s')
+            params.append(int(part_id))
+        if production_order_id is not None:
+            where.append('production_order_id=%s')
+            params.append(int(production_order_id))
+        rows = fetch_all('SELECT id FROM operations WHERE ' + ' AND '.join(where), tuple(params))
         if not rows:
             raise NotFoundError(f'Không tìm thấy Operation cho tem {text}')
         return int(rows[0]['id'])
@@ -144,22 +152,62 @@ def resolve_operation_id(raw: str | None, *, part_id: int | None = None,
         where.append('o.production_order_id=%s')
         params.append(int(production_order_id))
 
-    # LIMIT 5 chứ không LIMIT 1: phải PHÂN BIỆT ĐƯỢC "một" với "nhiều". LIMIT 1
-    # làm hai ca đó trông giống hệt nhau, và đó chính là cách bản cũ đoán bừa mà
-    # không ai biết.
+    # Resolve the exact legacy payload/code first. LIMIT 5 distinguishes a
+    # unique exact result from an ambiguous one; LIMIT 1 would silently guess.
     rows = fetch_all(
         'SELECT o.id,o.code,o.part_id,p.code part_code FROM operations o '
         'LEFT JOIN parts p ON p.id=o.part_id WHERE ' + ' AND '.join(where) + ' LIMIT 5',
         tuple(params))
-    if not rows:
-        raise NotFoundError(f'Không tìm thấy Operation cho tem {text}')
     if len(rows) > 1:
         where_seen = ', '.join(
             f"{r.get('part_code') or '?'}/{r.get('code')}" for r in rows[:4])
         raise AmbiguousOperationQR(
             f'Mã Operation {code} trùng ở nhiều Part ({where_seen}), không xác định được '
             'nên quét mã nào. In lại tem QR cho Operation này.')
-    return int(rows[0]['id'])
+
+    # Some GM65 firmware/configurations replace each UTF-8 multibyte character
+    # in a legacy label with control bytes. The installed ESP drops those bytes
+    # before building its request (the observed PO6391 OP01 frame is therefore
+    # an exact printable-ASCII projection of the stored QR). Accept only that
+    # deterministic projection of a stored WF|OP| QR, never a fuzzy name/code
+    # search. The expression index in migration 0059 keeps this lookup bounded.
+    alias_rows = []
+    if kind == 'OP' and len(text) <= 512 and text.isascii() and text.isprintable():
+        alias_where = [
+            "left(upper(o.qr),6)='WF|OP|'",
+            "o.qr ~ '[^ -~]'",
+            "upper(regexp_replace(o.qr, '[^ -~]', '', 'g'))=upper(%s)",
+        ]
+        alias_params: list[object] = [text]
+        if part_id is not None:
+            alias_where.append('o.part_id=%s')
+            alias_params.append(int(part_id))
+        if production_order_id is not None:
+            alias_where.append('o.production_order_id=%s')
+            alias_params.append(int(production_order_id))
+        alias_rows = fetch_all(
+            'SELECT o.id,o.code,o.part_id,p.code part_code FROM operations o '
+            'LEFT JOIN parts p ON p.id=o.part_id WHERE ' + ' AND '.join(alias_where) + ' LIMIT 2',
+            tuple(alias_params))
+        if len(alias_rows) > 1:
+            where_seen = ', '.join(
+                f"{r.get('part_code') or '?'}/{r.get('code')}" for r in alias_rows)
+            raise AmbiguousOperationQR(
+                f'QR cũ sau khi mất ký tự trùng ở nhiều Operation ({where_seen}); '
+                'không xác định được công đoạn.')
+
+    # An ASCII exact hit must not hide a damaged legacy QR with the same
+    # projection. Fail closed on the union so both forms remain collision-safe.
+    matched_ids = {int(row['id']) for row in (*rows, *alias_rows)}
+    if len(matched_ids) > 1:
+        candidates = {int(row['id']): row for row in (*rows, *alias_rows)}
+        where_seen = ', '.join(
+            f"{r.get('part_code') or '?'}/{r.get('code')}" for r in candidates.values())
+        raise AmbiguousOperationQR(
+            f'QR Operation khớp nhiều hơn một công đoạn ({where_seen}); không thể chọn an toàn.')
+    if matched_ids:
+        return next(iter(matched_ids))
+    raise NotFoundError(f'Không tìm thấy Operation cho tem {text}')
 
 
 EMPLOYEE_PREFIX = 'WF|EMP|'
@@ -199,45 +247,11 @@ def resolve_employee_id(raw: str | None) -> int:
 
 
 def printable_qr_payload_sql(op_alias: str = 'o') -> str:
-    """SQL: payload nào được phép IN RA cho một Operation.
+    """SQL for the canonical payload printed for any Operation.
 
-    Khác với việc resolver CHẤP NHẬN cái gì. Resolver phải rộng rãi -- tem cũ
-    đã dán ngoài xưởng phải tiếp tục quét được, nên nó nhận cả `qr` lẫn `code`.
-    Còn cái in ra hôm nay thì phải hẹp: một tem MỚI không được mang mã đã chết,
-    và tuyệt đối không được mang payload mà chính resolver sẽ từ chối.
-
-    Hai thứ đó từng bị lẫn làm một. Danh mục QR giữ nguyên `operations.qr` cho
-    mọi dòng, kèm một nhánh dự phòng định chuyển sang id "khi mã mơ hồ" -- nhưng
-    nhánh ấy kiểm `d.code = o.code AND d.id <> o.id`, tức đi tìm hai Operation
-    cùng mã, mà `operations_code_key` cấm đúng điều đó. Điều kiện không bao giờ
-    đúng; lưới an toàn chưa từng bật.
-
-    Sự mơ hồ THẬT nằm chéo cột: `qr` của dòng này đòi một mã, và mã đó là `code`
-    của dòng KHÁC (xảy ra sau khi đổi tên -- `qr` cố ý không được viết lại -- rồi
-    mã vừa giải phóng được cấp cho Operation khác).
-
-    Quy tắc:
-
-      * không có payload lưu sẵn -> địa chỉ theo id;
-      * tem cũ `WF|OP|<mã>` mà mã trong tem KHÁC mã hiện tại (đã đổi tên), hoặc
-        mã đó đang là `code` của dòng khác (mơ hồ) -> địa chỉ theo id;
-      * còn lại giữ nguyên payload đang có -- kể cả `WF|OPID|` lẫn payload tự
-        đặt -- để in lại một tem bình thường ra đúng chuỗi đang dán ngoài xưởng.
-
-    Dùng `left(...)` chứ không `LIKE '...%'`: psycopg đọc một dấu `%` trong câu
-    lệnh CÓ tham số như một placeholder rồi từ chối cả câu. Biểu thức này được
-    nhúng vào đúng loại câu đó, nên `%` sẽ làm hỏng toàn bộ danh mục QR (HTTP
-    500). Cùng lý do đã ghi ở `setup_ops.DISPLAY_KEY_SQL`.
+    New labels address the immutable operation row id instead of embedding a
+    mutable business code or product name. Keep ``operations.qr`` unchanged:
+    the legacy resolver continues to accept already printed labels, while all
+    newly rendered labels and reprints use this short ASCII payload.
     """
-    op = op_alias
-    legacy_code = f'substring({op}.qr from {len(LEGACY_PREFIX) + 1})'
-    return (
-        "CASE "
-        f"WHEN COALESCE({op}.qr,'')='' THEN '{OPID_PREFIX}'||{op}.id "
-        f"WHEN left(upper({op}.qr),{len(LEGACY_PREFIX)})='{LEGACY_PREFIX}' AND ("
-        f"upper({legacy_code}) <> upper({op}.code) "
-        f"OR EXISTS (SELECT 1 FROM operations d WHERE d.id<>{op}.id "
-        f"AND upper(d.code)=upper({legacy_code}))"
-        f") THEN '{OPID_PREFIX}'||{op}.id "
-        f"ELSE {op}.qr END"
-    )
+    return f"'{OPID_PREFIX}'||{op_alias}.id"

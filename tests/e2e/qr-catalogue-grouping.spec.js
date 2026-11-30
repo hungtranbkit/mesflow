@@ -21,17 +21,17 @@ test.beforeEach(async ({ page }) => {
 
 const OPERATIONS = [
   // sort_order dựng ngược với thứ tự mã: sắp theo mã sẽ ra sai trình tự.
-  { id: 1, qr_type: 'OPERATION', code: 'THAN-OP10', name: 'Cắt phôi', qr_payload: 'WF|OP|THAN-OP10',
+  { id: 1, qr_type: 'OPERATION', code: 'THAN-OP10', name: 'Cắt phôi', qr_payload: 'WF|OPID|1',
     group_name: 'PO-777', part_code: 'THAN', part_name: 'Thân thùng', part_sort: 0,
     operation_sort: 0, operation_type: 'PRODUCTION', detail: 'THAN · Thân thùng', active: true },
-  { id: 2, qr_type: 'OPERATION', code: 'THAN-OP2', name: 'Chấn mép', qr_payload: 'WF|OP|THAN-OP2',
+  { id: 2, qr_type: 'OPERATION', code: 'THAN-OP2', name: 'Chấn mép', qr_payload: 'WF|OPID|2',
     group_name: 'PO-777', part_code: 'THAN', part_name: 'Thân thùng', part_sort: 0,
     operation_sort: 1, operation_type: 'PRODUCTION', detail: 'THAN · Thân thùng', active: true },
   { id: 3, qr_type: 'OPERATION', code: 'THAN-OP2-SU', name: 'Setup máy chấn', qr_payload: 'WF|OPID|3',
     group_name: 'PO-777', part_code: 'THAN', part_name: 'Thân thùng', part_sort: 0,
     operation_sort: 2147483646, operation_type: 'SETUP', parent_operation_id: 2,
     parent_name: 'Chấn mép', detail: 'THAN · Thân thùng · Setup máy', active: true },
-  { id: 4, qr_type: 'OPERATION', code: 'NAP-OP1', name: 'Dập nắp', qr_payload: 'WF|OP|NAP-OP1',
+  { id: 4, qr_type: 'OPERATION', code: 'NAP-OP1', name: 'Dập nắp', qr_payload: 'WF|OPID|4',
     group_name: 'PO-777', part_code: 'NAP', part_name: 'Nắp thùng', part_sort: 1,
     operation_sort: 0, operation_type: 'PRODUCTION', detail: 'NAP · Nắp thùng', active: true },
 ];
@@ -120,7 +120,23 @@ test('xem QR mới hiện payload, và mã dài không làm vỡ layout', async 
   expect(overflow).toBeLessThanOrEqual(1);
 
   await card.locator('[data-show-payload]').click();
-  await expect(page.locator('.qr-detail code')).toContainText('WF|OP|');
+  await expect(page.locator('.qr-detail code')).toHaveText('WF|OPID|1');
+});
+
+test('ảnh, xem và tem in đều dùng payload Operation ASCII ổn định', async ({ page }) => {
+  await openCatalogue(page);
+  const card = page.locator('.qr-catalog-card').first();
+  const imageUrl = new URL(await card.locator('img').first().getAttribute('src'), page.url());
+  expect(imageUrl.pathname).toBe('/api/qr-image');
+  expect(imageUrl.searchParams.get('data')).toBe('WF|OPID|1');
+
+  await card.locator('[data-show-payload]').click();
+  await expect(page.locator('.qr-detail code')).toHaveText('WF|OPID|1');
+  await page.locator('.ui-modal header [data-ui-close]').click();
+
+  await card.click();
+  await page.locator('#qrPrint').click();
+  await expect(page.locator('.qr-print-label code')).toHaveText('WF|OPID|1');
 });
 
 for (const [label, width, height] of [['1920', 1920, 1080], ['1366', 1366, 768], ['mobile', 390, 844]]) {

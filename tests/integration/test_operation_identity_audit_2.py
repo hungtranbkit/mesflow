@@ -199,6 +199,7 @@ def test_renaming_a_code_breaks_no_id_based_link(db):
 # ---------------------------------------------------------------- QR resolver
 
 def test_id_based_qr_resolves_exactly_and_never_needs_context(db):
+    from mesflow.db.repositories.base import NotFoundError
     from mesflow.domain.qr_identity import resolve_operation_id
 
     sfx = _suffix()
@@ -208,8 +209,12 @@ def test_id_based_qr_resolves_exactly_and_never_needs_context(db):
         op_id = _op(cur, po, part, f'OP-{sfx}')
         cur.execute('UPDATE operations SET qr=%s WHERE id=%s', (f'{OPID_PREFIX}{op_id}', op_id))
     assert resolve_operation_id(f'{OPID_PREFIX}{op_id}') == op_id
-    # Ngữ cảnh chỉ THU HẸP, không bao giờ đổi câu trả lời cho một tem theo id.
-    assert resolve_operation_id(f'{OPID_PREFIX}{op_id}', part_id=999999) == op_id
+    assert resolve_operation_id(f'{OPID_PREFIX}{op_id}', part_id=part) == op_id
+    assert resolve_operation_id(f'{OPID_PREFIX}{op_id}', production_order_id=po) == op_id
+    with pytest.raises(NotFoundError):
+        resolve_operation_id(f'{OPID_PREFIX}{op_id}', part_id=999999)
+    with pytest.raises(NotFoundError):
+        resolve_operation_id(f'{OPID_PREFIX}{op_id}', production_order_id=999999)
 
 
 def test_legacy_qr_matching_two_operations_is_refused_not_guessed(db):
