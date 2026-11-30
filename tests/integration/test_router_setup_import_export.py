@@ -311,12 +311,10 @@ def test_danh_sach_tem_dung_danh_tinh_canonical(api, po, db):
 
 
 def test_hai_part_cung_ten_cong_doan_khong_dung_chung_tem(api, po, db):
-    """'CẮT LASER' ở hai Part là hai Operation khác nhau -> hai tem khác nhau.
+    """Same-named operations in different Parts get distinct immutable-ID labels.
 
-    Payload của OP sản xuất là chuỗi ĐANG lưu trên dòng đó, không phải một
-    chuỗi tự ghép lúc xuất: in lại một tem bình thường phải ra đúng cái đang dán
-    ngoài xưởng (xem printable_qr_payload_sql). Tem SETUP thì luôn địa chỉ theo
-    id vì nó được sinh ra cùng lúc với dòng.
+    The legacy QR remains stored on the operation row; the catalogue now prints
+    the stable row ID for both production and SETUP operations.
     """
     po_id = int(po['production_order_id'])
     labels = api.get(f'{BASE_URL}/api/production-orders/{po_id}/router-labels',
@@ -327,8 +325,9 @@ def test_hai_part_cung_ten_cong_doan_khong_dung_chung_tem(api, po, db):
         AND COALESCE(operation_type,'PRODUCTION') IN ('PRODUCTION','SETUP')""",
         (po_id,)).fetchall()
     for row in rows:
-        assert by_operation[int(row['id'])] == row['qr'], (
-            'tem phải trùng danh tính đang lưu của chính Operation đó')
+        assert by_operation[int(row['id'])] == f"WF|OPID|{row['id']}"
+        if row['operation_type'] != 'SETUP':
+            assert row['qr'].startswith('WF|OP|')
         if row['operation_type'] == 'SETUP':
             assert row['qr'] == f"WF|OPID|{row['id']}"
     # Hai Part cùng tên công đoạn -> hai chuỗi khác nhau.
@@ -632,7 +631,7 @@ def test_re_import_points_the_export_at_the_new_file(api, real_po, real_workbook
         int(row['id']) for row in rows}
     payload_by_id = {int(item['operation_id']): item['payload'] for item in labels['labels']}
     for row in rows:
-        assert payload_by_id[int(row['id'])] == row['qr']
+        assert payload_by_id[int(row['id'])] == f"WF|OPID|{row['id']}"
         if row['operation_type'] == 'SETUP':
             assert row['qr'] == f"WF|OPID|{row['id']}"
     assert any('GHẾ KHÔNG TAY' in row['qr'] for row in rows
