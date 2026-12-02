@@ -9,7 +9,7 @@
 # install secret), SOURCE_INSTANCE_ID (printed by sanitize-and-verify.sh; it
 # proves the new database is not the source's identity).
 #
-# It edits only the DATABASE_URL / WORKSHOP_DATABASE_URL database name in the
+# GNU sed/grep (Linux) only. It edits only the DATABASE_URL / WORKSHOP_DATABASE_URL database name in the
 # compose file, after a timestamped backup. It never restarts anything and
 # never writes to a database: it prints the restart command for the operator.
 # Exit codes: 0 READY; 2 activation gate FAIL; 3 refused; other = error.
@@ -28,10 +28,25 @@ refuse() { echo "REFUSED: $*" >&2; exit 3; }
   || refuse "'$new_db' is not a DEV snapshot database name (mesflow_snapshot_dev_YYYYMMDD[_tag])"
 [[ -f "$compose" ]] || refuse "compose file '$compose' not found"
 
-url_re='^\s*(WORKSHOP_)?DATABASE_URL:\s*postgres(ql)?://[^/]+/'
-current=$(grep -E "${url_re}" "$compose" | sed -E 's#.*/([^/?" ]+).*#\1#' | sort -u)
-[[ $(printf '%s\n' "$current" | grep -c .) -eq 1 ]] \
-  || refuse "expected DATABASE_URL and WORKSHOP_DATABASE_URL to name one database, got: $(echo $current)"
+# Anchored on the URL authority, so a slash in a query string (sslrootcert=/x)
+# can never be mistaken for the database name.
+pre="^(\s*(WORKSHOP_)?DATABASE_URL:\s*[\"']?postgres(ql)?://[^/\"' ]+/)"
+url_lines() {  # "<DATABASE_URL count> <WORKSHOP_DATABASE_URL count>"
+  local main ws
+  main=$(grep -E "${pre}" "$1" | grep -cvE '^\s*WORKSHOP_' || true)
+  ws=$(grep -E "${pre}" "$1" | grep -cE '^\s*WORKSHOP_' || true)
+  echo "$main $ws"
+}
+db_of() { sed -nE "s#${pre}([^/?\"' ]+).*#\4#p" "$1" | sort -u; }
+
+if grep -qE "^\s*-\s*(WORKSHOP_)?DATABASE_URL=" "$compose"; then
+  refuse "list-form '- DATABASE_URL=' environment is not supported; use the mapping form"
+fi
+[[ $(url_lines "$compose") == "1 1" ]] \
+  || refuse "expected exactly one DATABASE_URL and one WORKSHOP_DATABASE_URL (postgresql://) in $compose"
+current=$(db_of "$compose" || true)
+[[ -n "$current" && $(printf '%s\n' "$current" | grep -c .) -eq 1 ]] \
+  || refuse "DATABASE_URL and WORKSHOP_DATABASE_URL must name the same database, got: $(echo $current)"
 [[ "$current" != "$new_db" ]] || refuse "'$new_db' is already the active database; restore into a NEW database"
 
 echo "ACTIVATION_GATE=RUNNING db=$new_db (current=$current)"
@@ -44,12 +59,13 @@ if [[ $rc -ne 0 ]]; then
   exit "$rc"
 fi
 
+# The backup holds the DB password like the compose file: keep it private.
 backup="$compose.bak-$(date -u +%Y%m%dT%H%M%SZ)"
-cp -p "$compose" "$backup"
-sed -E -i "\#${url_re}# s#/${current}([?\" ]|\$)#/${new_db}\\1#" "$compose"
-after=$(grep -E "${url_re}" "$compose" | sed -E 's#.*/([^/?" ]+).*#\1#' | sort -u)
-if [[ "$after" != "$new_db" ]]; then
-  cp -p "$backup" "$compose"
+(umask 077; cp "$compose" "$backup")
+sed -E -i "s#${pre}${current}([?\"' ]|\$)#\1${new_db}\4#" "$compose"
+after=$(db_of "$compose" || true)
+if [[ "$after" != "$new_db" || $(url_lines "$compose") != "1 1" ]]; then
+  cp "$backup" "$compose"
   echo "ACTIVATION=ERROR rewrite did not take; restored $compose from $backup" >&2
   exit 1
 fi

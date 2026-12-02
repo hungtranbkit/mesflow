@@ -36,6 +36,9 @@ The heredoc was never committed. It is now codified in
    missing `SOURCE_INSTANCE_ID`, the already active database, or a name that is not
    `mesflow_snapshot_dev_YYYYMMDD[_tag]`. It never restarts anything. It prints the restart command; run it when
    no ESP soak is in progress. Do not edit `DATABASE_URL` by hand.
+   The script needs GNU sed/grep (Linux). It needs exactly one `DATABASE_URL` and one `WORKSHOP_DATABASE_URL` in mapping form, naming the same database;
+   quoted values and `?params` are fine. The backup `<compose>.bak-<UTC>` holds the DB password and is created mode 0600:
+   keep it out of any repository and delete it once DEV is healthy.
 
 The preflight runs the image with `--entrypoint python`, so migrations and seeds from the
 image entrypoint never run against the snapshot. It needs an image built from a
