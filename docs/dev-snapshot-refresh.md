@@ -14,6 +14,7 @@ The heredoc was never committed. It is now codified in
 | `scripts/dev-snapshot/sanitize-dev-snapshot.sql` | The sanitizer. Writes `qr='WF|EMP|'||employee_no` after the `DEV-NNNNN` rewrite and keeps a single active `admin` with an unusable hash. No psql variables and no copied credentials. Ends with an assertion that aborts the transaction on any non-canonical badge. |
 | `scripts/dev-snapshot/sanitize-and-verify.sh` | Runs the sanitizer in one transaction, then the guard. It refuses any container that is not named as a snapshot staging container. `--verify-only` runs only the read-only guard. |
 | `python -m mesflow.cli verify-dev-snapshot [--activation] [--source-instance-id=<uuid>] [--json]` | A read-only preflight the wrapper runs. It covers the employee badge guard (snapshot mode), operation QR lookup (OPID, plus legacy and Unicode such as PO6391; a mis-map fails), exactly one active `admin`, and instance isolation. `--activation` also requires identity `VERIFIED` and a real admin password. It never writes, and never calls `instance_identity.current()`, which binds on first read. Exit 2 = FAIL. |
+| `scripts/dev-snapshot/activate-dev-snapshot.sh` | The only supported way to point DEV at a new snapshot: activation gate first, then the compose `DATABASE_URL` switch; no restart. |
 | `python -m mesflow.cli verify-snapshot-employee-qr [--require-all-synthetic] [--json]` | A read-only guard. It compares the stored `qr`, the printed label payload, the kiosk offline catalogue and `resolve_employee_id`. Exit 0 = PASS, 2 = FAIL. |
 
 ## Refresh order
@@ -29,8 +30,15 @@ The heredoc was never committed. It is now codified in
    `python -m mesflow.core.instance_identity new-install`. Then run
    `python -m mesflow.cli reset-password admin`; the password is read from stdin and never echoed.
    The sanitizer leaves the clone deliberately unverified, so kiosk approval and OTA fail closed until this step.
-6. **Activation gate:** `MESFLOW_INSTANCE_SECRET=… SOURCE_INSTANCE_ID=… sanitize-and-verify.sh --verify-only <dev-pg-container> <new-db> <user> <image>`.
-   It must PASS before `DATABASE_URL` points at the new database.
+6. **Activation gate and switch:** `PGPASSWORD=… MESFLOW_INSTANCE_SECRET=… SOURCE_INSTANCE_ID=… scripts/dev-snapshot/activate-dev-snapshot.sh <dev-pg-container> <new-db> <user> <image> <compose.dev.yml>`.
+   It runs `sanitize-and-verify.sh --verify-only` and only on PASS rewrites the database name in
+   `DATABASE_URL`/`WORKSHOP_DATABASE_URL`, after a timestamped backup of the compose file. It refuses a
+   missing `SOURCE_INSTANCE_ID`, the already active database, or a name that is not
+   `mesflow_snapshot_dev_YYYYMMDD[_tag]`. It never restarts anything. It prints the restart command; run it when
+   no ESP soak is in progress. Do not edit `DATABASE_URL` by hand.
+   The script needs GNU sed/grep (Linux). It needs exactly one `DATABASE_URL` and one `WORKSHOP_DATABASE_URL` in mapping form, naming the same database;
+   quoted values and `?params` are fine. The backup `<compose>.bak-<UTC>` holds the DB password and is created mode 0600:
+   keep it out of any repository and delete it once DEV is healthy.
 
 The preflight runs the image with `--entrypoint python`, so migrations and seeds from the
 image entrypoint never run against the snapshot. It needs an image built from a
