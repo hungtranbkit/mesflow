@@ -213,6 +213,28 @@ def resolve_operation_id(raw: str | None, *, part_id: int | None = None,
 EMPLOYEE_PREFIX = 'WF|EMP|'
 
 
+def canonical_employee_qr(employee_no: str | None) -> str:
+    """The one badge payload MESFlow generates for an employee number.
+
+    Same rule as ``EmployeeRepository.create/update`` and the seed data.
+    ESP firmware rejects a badge without this prefix, and its offline cache
+    matches the stored ``employees.qr`` byte for byte, so a generated badge
+    must be exactly this string.
+    """
+    return f'{EMPLOYEE_PREFIX}{str(employee_no or "").strip()}'
+
+
+def employee_badge_payload_sql(alias: str = 'e') -> str:
+    """SQL for the payload printed on an employee badge.
+
+    The stored ``qr`` is printed verbatim; only an empty one falls back to
+    the canonical form. Shared by the QR label catalogue and the snapshot
+    QR guard so both read the badge exactly as it is printed.
+    """
+    return (f"CASE WHEN COALESCE({alias}.qr,'')='' "
+            f"THEN '{EMPLOYEE_PREFIX}'||{alias}.employee_no ELSE {alias}.qr END")
+
+
 def resolve_employee_id(raw: str | None) -> int:
     """Thẻ nhân viên quét được -> id nhân viên, hoặc lỗi nói rõ vì sao không.
 
