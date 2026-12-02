@@ -1,6 +1,17 @@
 # MESFlow project snapshot — 2026-12-02
 
 ## Current handoff — DEV snapshot sanitizer + preflight (mesflow#64, PR #65 merged)
+- **2026-12-03 — #66 merged** as `824ac3bdb593fe9b4acc28423c73f90928ddb4f0` (squash; tree identical to the reviewed `3b2011f`).
+  - **CI gap closed:** branch `agent/claude/dev-snapshot-docs-scan-64` makes `Dockerfile.test` copy `docs/` and the root `*.md`. Before this, the Markdown scan and runbook test passed vacuously in CI.
+  - **Scan coverage:** the scan now reads ``` and ~~~ fences (closed only by the same marker, at least as long, or EOF) and 4-space/tab indented blocks. Prose and inline code are still not scanned.
+  - **Guard:** `test_ci_image_carries_the_markdown_the_scan_reads` pins the `COPY` lines.
+  - **Verified on the disposable `mf64c` stack:**
+    - full unit/static in the CI-layout image: 1475 passed, 58 skipped; 2 failed, both `test_autologin_guard_unit`, which needs a DB;
+    - integration with QR, offline, snapshot and resolve: 610 passed, 1 skipped;
+    - mutations caught: the old backtick-only regex fails 6 fence tests, and dropping `COPY docs` fails the COPY guard.
+  - **Prepared refresh artifact (not executed):** `/home/dell/workspace/task-artifacts/dev-snapshot-refresh-824ac3b/`, containing `REFRESH-PLAN.md`, the image tar `mesflow-app:dev-snapshot-guard-824ac3b`, the scripts, the runbook and `SHA256SUMS`.
+  - **Rehearsal:** the full runbook ran on disposable data plus a scratch copy of `compose.dev.yml`. Staging PASS; activation BLOCKED before `new-install`/`reset-password` and READY after; the diff is exactly the 2 URL lines; the backup is 0600. The real compose file and the live DB checksums were unchanged, and DEV was not restarted.
+  - **Remaining:** steps 6–7 (`new-install`/`reset-password`, activation, restart) wait until the ESP soak ends. #64 stays open until a real guarded refresh is verified.
 - **Merged:** PR #65 merged 2026-12-02T14:51:47Z as `4c7a6a87e415c91ba941467d66c377fa24395de7` (head `5471db2`, merge pinned to that head). CI on `5471db2` passed (runs 46896848973, 46896836220). workspace-dc reviewed the incremental change (docs only) with no finding. Follow-up branch `agent/claude/dev-snapshot-activation-gate-64` adds `scripts/dev-snapshot/activate-dev-snapshot.sh`. It runs the activation gate, and only on PASS rewrites the compose `DATABASE_URL`/`WORKSHOP_DATABASE_URL` database name after a backup, with no restart. It also adds `tests/test_dev_snapshot_activation.py`: a fake-docker script test, plus a static scan that fails on any committed ad-hoc sanitizer. It flags any `'DEV-WORKER-` SQL literal, a `dev-admin` rename, or a `DEV-` employee rewrite outside the codified SQL. It covers code, extension-less `scripts/` files, executable Python (docstrings stripped), and fenced blocks in Markdown. Following workspace-dc's review of `b4bc9c5`, the URL rewrite is anchored on the authority, so a slash in a query string cannot give a false READY. Quoted, list-form, single-URL and mismatched compose files are refused with exit 3 and a reason. The backup is 0600. Without `docs/` in the CI image, the runbook test skips.
 - **Post-merge validation (image `mesflow-app:main-4c7a6a8` built from the merge commit, disposable `--network none` tmpfs copy of DEV):**
   - The staging name guard refused `mesflow-dev-postgres` (exit 3).
