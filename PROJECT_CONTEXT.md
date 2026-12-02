@@ -1,10 +1,31 @@
 # MESFlow project snapshot — 2026-12-02
 
-## Current handoff — DEV snapshot employee badge QR guard (mesflow#64)
-- Branch `agent/claude/dev-snapshot-qr-guard-64` off main `b7e1923`. Root cause: the 2026-12-01 DEV snapshot sanitizer was an uncommitted inline psql heredoc run in a tmpfs staging container (Codex session `01a220ff…`, committed run 2026-12-01T01:44:09Z). It set `qr='DEV-WORKER-'||id`, so badges had no `WF|EMP|` prefix. It is now codified with the fix in `scripts/dev-snapshot/sanitize-dev-snapshot.sql`: badge `'WF|EMP|'||employee_no`, a single `admin` with an unusable hash, and a closing assertion that raises. `scripts/dev-snapshot/sanitize-and-verify.sh` runs it in one transaction, then the guard; `--verify-only` checks a restored DB before activation. Runbook: `docs/dev-snapshot-refresh.md`.
-- The guard is read-only: `python -m mesflow.cli verify-snapshot-employee-qr [--require-all-synthetic] [--json]` (`app/mesflow/services/snapshot_qr_guard.py`). It compares the stored qr, the label payload, `OfflineSyncRepository.snapshot` workers and `resolve_employee_id`. Synthetic rows (`DEV-NNNNN` / `DEV-WORKER-n`) must be exactly `WF|EMP|<employee_no>`. Genuine legacy badges only warn and are never rewritten; snapshot mode fails on any genuine row. Exit 2 on FAIL. The label SQL is single-sourced in `qr_identity.employee_badge_payload_sql`, with output unchanged. Also added `canonical_employee_qr`.
-- Verified 2026-12-02: new unit 19 + integration 3 tests pass. Related QR/label/offline suites: 233 passed and 1 failed; the failure was the static literal pin in `tests/test_qr_labels_employee_contract.py`, now updated. Full non-integration suite: 1431 passed, 60 skipped. Mutation with the original `DEV-WORKER` line fails 2 tests. Wrapper E2E on a disposable `--network none` staging copy of the test DB: guard FAIL before sanitizing (29 genuine), PASS after sanitizing, and the original buggy SQL aborts with exit 3 and no row change. Read-only guard on live DEV `mesflow_snapshot_dev_20261201`: PASS 26/26, DB unchanged. The stack used an explicit-subnet override because Docker's address pool is exhausted.
-- Remaining: the guard ships only in images built after this PR. DEV `.398` has no CLI for it, so run it from a branch-built image as above. The next DEV refresh must use the codified script. No production, firmware, USB/OTA or kiosk catalogue action was taken.
+## Current handoff — DEV snapshot sanitizer + preflight (mesflow#64, PR #65)
+- Branch `agent/claude/dev-snapshot-qr-guard-64` off main `b7e1923`. **Root cause:** the 2026-12-01 DEV refresh sanitizer was an uncommitted inline psql heredoc, run in a tmpfs staging container (Codex session `01a220ff…`, committed run 2026-12-01T01:44:09Z). It caused three regressions:
+  - bare `qr='DEV-WORKER-'||id`, so kiosks returned UNKNOWN_QR;
+  - the admin was renamed `dev-admin`, so login failed;
+  - a random instance id/binding with no DEV secret, so identity was UNVERIFIED and kiosk approval and OTA failed closed until a manual `new-install`.
+- **Codified sanitizer:** `scripts/dev-snapshot/sanitize-dev-snapshot.sql`.
+  - `qr='WF|EMP|'||employee_no`; `employee_no` is `DEV-` plus the id padded to at least 5 digits, never truncated.
+  - A single `admin` with an unusable hash.
+  - Operation code and QR are never touched.
+  - A closing assertion raises and aborts the transaction.
+- **Wrapper:** `scripts/dev-snapshot/sanitize-and-verify.sh`.
+  - The staging gate records the source instance id, sanitizes in one transaction, then runs `verify-dev-snapshot`.
+  - `--verify-only` is the activation gate: `verify-dev-snapshot --activation` with `MESFLOW_INSTANCE_SECRET` and an optional `SOURCE_INSTANCE_ID`.
+  - It refuses non-staging containers and runs the image with `--entrypoint python`.
+  - Runbook: `docs/dev-snapshot-refresh.md`.
+- **Read-only checks:**
+  - `services/snapshot_qr_guard.py` (CLI `verify-snapshot-employee-qr`) compares the stored qr, the label payload, offline `workers[].qr` and `resolve_employee_id`. It includes inactive rows, checking only the stored qr and label for them.
+  - `services/dev_snapshot_preflight.py` (CLI `verify-dev-snapshot`) adds operation lookup (OPID plus legacy/Unicode; a mis-map fails, an unresolved legacy QR warns), one active `admin` (activation: real password), and identity (activation: VERIFIED and id differs from source). It never calls `instance_identity.current()`, which writes on first bind.
+  - The label SQL is single-sourced in `qr_identity.employee_badge_payload_sql`, with output unchanged.
+- **Verified 2026-12-02 (local stack `mesflow-qrg64`, explicit subnet override because Docker's pool is exhausted):**
+  - Unit/static 1441 passed, 60 skipped. Related integration 103 passed. New guard tests pass.
+  - Mutations caught: `DEV-WORKER` qr, `lpad(id,5)`, a sanitizer that rewrites operation qr, a guard that skips inactive rows.
+  - Disposable copy of the DEV snapshot: staging PASS; 1,246 operations (287 non-ASCII PO6391) resolve, operation code/qr md5 identical before and after. Activation FAIL before `new-install`/`reset-password`, PASS after. Isolation FAIL when the source id equals the current id.
+  - Live DEV `mesflow_snapshot_dev_20261201`, read-only activation gate with the DEV secret: PASS; employees, `system_meta` and users md5 unchanged; readiness 200.
+- **Review:** workspace-dc reviewed `629aed6` with no blocker; findings (lpad truncation, inactive rows, PGPASSFILE) are fixed in the follow-up commit.
+- **Remaining:** GitHub Actions for #65 stayed queued or pending. Merge needs the owner. The preflight ships only in images built after #65 (`.398` lacks it). The next DEV refresh must follow the runbook. Nothing was done to production, firmware, USB/OTA or the kiosk catalog.
 
 ## Current handoff — Operation QR identity / clone safety
 - Operation QR identity fix merged in PR #63 at `fa8f54761b318e039e0900025bf874e92cabdb9c` (`71.0.0.398`); feature commit `6a2c9f500d3b134063b75d6e20e6fabd203aee01`. Exact `pull_request` CI run 46375292794 passed; GitHub reports no branch protection/review requirement. Release artifact built and deployed to the verified `PRODUCTION_TEST` target on 2026-11-30; receipt `/opt/mesflow/deploy-state.json`. Private evidence checkpoint: `/home/dell/workspace/task-artifacts/operation-qr-63-20261130.md`.

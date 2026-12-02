@@ -16,10 +16,12 @@
 -- Run ONLY against a disposable staging copy, never against a live database:
 --   psql -X -v ON_ERROR_STOP=1 --single-transaction -f sanitize-dev-snapshot.sql
 -- (sanitize-and-verify.sh does this and then runs the read-only guard.)
+-- employee_no is DEV- plus the id zero-padded to at least 5 digits; never
+-- truncated (plain lpad(id,5) would cut id 123456 to 12345 and collide).
 -- The file has no BEGIN/COMMIT of its own so the caller owns the transaction;
 -- the assertion block at the end aborts it if any badge is not canonical.
 
-UPDATE employees SET employee_no='DEV-'||lpad(id::text,5,'0'), name='DEV QA Worker '||id, department='DEV QA', position='QA Operator', birth_date=NULL, hometown='', phone='', identity_number='', identity_issue_date=NULL, current_address='', start_date=NULL, end_date=NULL, contract_1='', contract_2='', team='DEV QA';
+UPDATE employees SET employee_no='DEV-'||lpad(id::text,greatest(5,length(id::text)),'0'), name='DEV QA Worker '||id, department='DEV QA', position='QA Operator', birth_date=NULL, hometown='', phone='', identity_number='', identity_issue_date=NULL, current_address='', start_date=NULL, end_date=NULL, contract_1='', contract_2='', team='DEV QA';
 -- Badge derives from the sanitized number, never from a separate literal.
 UPDATE employees SET qr='WF|EMP|'||employee_no;
 -- Two steps so the unique username index never sees two 'admin' rows.
@@ -85,7 +87,7 @@ DECLARE bad integer; total integer; admins integer;
 BEGIN
   SELECT count(*) INTO total FROM employees;
   SELECT count(*) INTO bad FROM employees
-   WHERE employee_no !~ '^DEV-[0-9]{5}$' OR qr IS DISTINCT FROM 'WF|EMP|'||employee_no;
+   WHERE employee_no !~ '^DEV-[0-9]{5,}$' OR qr IS DISTINCT FROM 'WF|EMP|'||employee_no;
   IF bad > 0 THEN
     RAISE EXCEPTION 'DEV snapshot sanitizer: % of % employees have a non-canonical badge QR (expected WF|EMP|<employee_no>)', bad, total;
   END IF;

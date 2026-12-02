@@ -16,13 +16,16 @@ label page shows, copies, renders and prints), the kiosk offline catalogue
 Scope, so genuine data is never broken:
 
 * A row is *synthetic* when it carries a sanitizer marker: ``employee_no``
-  like ``DEV-00001`` or ``qr`` like ``DEV-WORKER-1``. A synthetic row FAILS
+  like ``DEV-00001`` (5 or more digits) or ``qr`` like ``DEV-WORKER-1``. A synthetic row FAILS
   unless all four views agree on exactly ``WF|EMP|<employee_no>``.
 * Any other row is genuine data. A non-canonical legacy badge there is only
   a WARNING: it may be a printed card that still works, and this guard
   never rewrites it.
 * ``require_all_synthetic`` (snapshot mode) also FAILS on any genuine row,
-  because a sanitized snapshot must contain no real employee.
+  active or not, because a sanitized snapshot must contain no real employee.
+* Inactive rows are checked on what they still expose -- the stored ``qr``
+  and the label payload (the label page prints them with active_only=0).
+  They are not in the kiosk catalogue and do not resolve, by design.
 * A badge string that resolves to more than one active employee FAILS in
   snapshot mode and is a WARNING otherwise.
 """
@@ -38,7 +41,7 @@ from mesflow.domain.qr_identity import (
     employee_badge_payload_sql,
 )
 
-SYNTHETIC_EMPLOYEE_NO = re.compile(r'^DEV-\d{5}$')
+SYNTHETIC_EMPLOYEE_NO = re.compile(r'^DEV-\d{5,}$')
 SYNTHETIC_QR = re.compile(r'^DEV-WORKER-\d+$', re.IGNORECASE)
 
 
@@ -67,8 +70,8 @@ def classify_rows(rows: Iterable[dict[str, Any]], *,
                   require_all_synthetic: bool = False) -> GuardResult:
     """Pure check over employee rows.
 
-    Each row needs ``id, employee_no, qr, label_payload, offline_qr`` and
-    ``resolved_id`` (the id ``resolve_employee_id(label_payload)`` returned,
+    Each row needs ``id, employee_no, qr, label_payload, offline_qr``,
+    optional ``active`` (default True) and ``resolved_id`` (the id ``resolve_employee_id(label_payload)`` returned,
     or None when it raised). ``offline_qr`` is None when the row is missing
     from the offline catalogue.
     """
@@ -86,8 +89,12 @@ def classify_rows(rows: Iterable[dict[str, Any]], *,
         }
         base = {'id': row.get('id'), 'employee_no': row.get('employee_no'),
                 'expected': expected, **views, 'resolved_id': row.get('resolved_id')}
+        active = row.get('active', True) is not False
+        if not active:
+            # Not cached by kiosks and never resolvable: only what can be printed.
+            views.pop('offline_qr')
         problems = [name for name, value in views.items() if value != expected]
-        if row.get('resolved_id') != row.get('id'):
+        if active and row.get('resolved_id') != row.get('id'):
             problems.append('lookup')
         if synthetic:
             if problems:
@@ -106,19 +113,22 @@ def classify_rows(rows: Iterable[dict[str, Any]], *,
 
 
 def collect_rows() -> list[dict[str, Any]]:
-    """Read every active employee as the label page, kiosk catalogue and
-    lookup see it. Read-only."""
+    """Read every employee as the label page, kiosk catalogue and lookup see
+    it (inactive rows included: they can still be printed). Read-only."""
     from mesflow.db.connection import fetch_all
     from mesflow.db.repositories.offline_sync import OfflineSyncRepository
     from mesflow.domain.qr_identity import resolve_employee_id
 
-    rows = fetch_all(f"""SELECT e.id,e.employee_no,e.qr,
+    rows = fetch_all(f"""SELECT e.id,e.employee_no,e.qr,COALESCE(e.active,TRUE) AS active,
             {employee_badge_payload_sql('e')} AS label_payload
-        FROM employees e WHERE e.active=TRUE ORDER BY e.employee_no""")
+        FROM employees e ORDER BY e.employee_no""")
     offline = {int(w['id']): w.get('qr') for w in
                OfflineSyncRepository().snapshot('SNAPSHOT-QR-GUARD')['workers']}
     for row in rows:
         row['offline_qr'] = offline.get(int(row['id']))
+        if not row['active']:
+            row['resolved_id'] = None
+            continue
         try:
             row['resolved_id'] = resolve_employee_id(row['label_payload'])
         except Exception:  # NotFound/Ambiguous: the badge does not scan.

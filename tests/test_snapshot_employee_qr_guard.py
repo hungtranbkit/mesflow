@@ -126,13 +126,51 @@ def test_codified_sanitizer_writes_canonical_badge_and_fails_closed():
 def test_wrapper_sanitizes_in_one_transaction_then_gates_on_guard():
     text = WRAPPER.read_text(encoding='utf-8')
     assert '--single-transaction' in text and 'ON_ERROR_STOP=1' in text
-    assert 'verify-snapshot-employee-qr --require-all-synthetic' in text
+    assert 'verify-dev-snapshot' in text and '--activation' in text
     # The app image's entrypoint runs migrations and seeds; the guard must not.
     assert '--entrypoint python' in text
-    assert text.index('sanitize-dev-snapshot.sql') < text.index('verify-snapshot-employee-qr')
+    staging = text[text.index('REFUSED'):]
+    assert staging.index('sanitize-dev-snapshot.sql') < staging.index('preflight ')
+    # Source id captured BEFORE the sanitizer regenerates it.
+    assert staging.index("key='mesflow_instance_id'") < staging.index('sanitize-dev-snapshot.sql')
+    assert 'PGPASSFILE' not in text
     assert 'snapshot-stage' in text and 'REFUSED' in text
 
 
 def test_cli_registers_the_guard():
     cli = (ROOT / 'app' / 'mesflow' / 'cli.py').read_text(encoding='utf-8')
     assert "'verify-snapshot-employee-qr':verify_snapshot_employee_qr" in cli
+    assert "'verify-dev-snapshot':verify_dev_snapshot" in cli
+
+
+def test_large_ids_are_padded_not_truncated():
+    sql = SANITIZER.read_text(encoding='utf-8')
+    assert "lpad(id::text,greatest(5,length(id::text)),'0')" in sql
+    assert "lpad(id::text,5,'0')" not in sql
+    assert "'^DEV-[0-9]{5,}$'" in sql
+    assert is_synthetic({'employee_no': 'DEV-123456', 'qr': 'WF|EMP|DEV-123456'})
+    assert classify_rows([row(123456, 'DEV-123456', 'WF|EMP|DEV-123456')], require_all_synthetic=True).ok
+
+
+def test_inactive_rows_are_checked_on_what_they_still_print():
+    # Inactive: not in the kiosk catalogue, never resolvable -- by design.
+    ok = row(5, 'DEV-00005', 'WF|EMP|DEV-00005', offline=None, resolved=None)
+    ok['active'] = False
+    assert classify_rows([ok], require_all_synthetic=True).ok
+    bare = row(6, 'DEV-00006', 'DEV-WORKER-6', offline=None, resolved=None)
+    bare['active'] = False
+    failure = classify_rows([bare], require_all_synthetic=True).failures[0]
+    assert failure['code'] == 'SYNTHETIC_QR_NOT_CANONICAL'
+    assert set(failure['mismatch']) == {'stored_qr', 'label_payload'}
+    real = row(7, 'NV007', 'WF|EMP|NV007', offline=None, resolved=None)
+    real['active'] = False
+    assert [f['code'] for f in classify_rows([real], require_all_synthetic=True).failures] == ['UNSANITIZED_EMPLOYEE']
+    assert classify_rows([real]).ok  # outside snapshot mode genuine data is left alone
+
+
+def test_sanitizer_never_rewrites_operation_qr_or_code():
+    # Legacy Unicode labels (PO6391 OP01/OP02) must survive byte for byte.
+    for stmt in _statements(SANITIZER.read_text(encoding='utf-8')):
+        if stmt.startswith('UPDATE operations'):
+            assert not re.search(r'\b(qr|code)\s*=', stmt), stmt
+        assert not stmt.startswith('DELETE FROM operations'), stmt

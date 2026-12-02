@@ -376,8 +376,36 @@ def verify_snapshot_employee_qr():
         raise SystemExit(2)
 
 
+
+def verify_dev_snapshot():
+    """Read-only preflight for a sanitized DEV snapshot -- `mesflow
+    verify-dev-snapshot [--activation] [--source-instance-id=<uuid>] [--json]`.
+    Checks employee badge QR (snapshot mode), operation QR lookup incl.
+    legacy Unicode, the single DEV `admin` login and instance isolation.
+    `--activation` (restored DEV DB, before DATABASE_URL points at it) also
+    requires instance identity VERIFIED and a real admin password. Exit 2 on
+    FAIL. Never writes (mesflow#64)."""
+    from mesflow.services.dev_snapshot_preflight import run_preflight
+    source=''
+    for arg in sys.argv:
+        if arg.startswith('--source-instance-id='): source=arg.split('=',1)[1].strip()
+    result=run_preflight(activation='--activation' in sys.argv,source_instance_id=source)
+    if '--json' in sys.argv:
+        print(json.dumps(result,indent=2,default=str,ensure_ascii=False))
+    else:
+        print(f"stage={result['stage']} employees={result['employees']} synthetic={result['synthetic_employees']} "
+              f"operations={result['operations']} non_ascii_op_qr={result['non_ascii_operation_qr']} "
+              f"active_users={result['active_users']} instance_state={result['instance_state']} "
+              f"failures={len(result['failures'])} warnings={len(result['warnings'])}")
+        for item in result['failures'][:50]:
+            print('FAIL '+json.dumps(item,default=str,ensure_ascii=False))
+        print('DEV_SNAPSHOT_PREFLIGHT='+('PASS' if result['ok'] else 'FAIL'))
+    if not result['ok']:
+        raise SystemExit(2)
+
+
 if __name__=='__main__':
     cmd=sys.argv[1] if len(sys.argv)>1 else ''
-    funcs={'wait-db':wait_db,'seed-admin':seed_admin,'seed-default-users':seed_default_users,'seed-super-admin':seed_super_admin,'seed-rbac':seed_rbac,'reset-admin':reset_admin,'reset-password':reset_password,'verify-schema':verify_schema,'record-deployment':record_deployment,'run-predictive':run_predictive,'reconcile-exceptions':reconcile_exceptions,'reconcile-shift-sessions':reconcile_shift_sessions,'audit-sessions':audit_sessions,'audit-integrity':audit_integrity,'verify-snapshot-employee-qr':verify_snapshot_employee_qr}
+    funcs={'wait-db':wait_db,'seed-admin':seed_admin,'seed-default-users':seed_default_users,'seed-super-admin':seed_super_admin,'seed-rbac':seed_rbac,'reset-admin':reset_admin,'reset-password':reset_password,'verify-schema':verify_schema,'record-deployment':record_deployment,'run-predictive':run_predictive,'reconcile-exceptions':reconcile_exceptions,'reconcile-shift-sessions':reconcile_shift_sessions,'audit-sessions':audit_sessions,'audit-integrity':audit_integrity,'verify-snapshot-employee-qr':verify_snapshot_employee_qr,'verify-dev-snapshot':verify_dev_snapshot}
     if cmd not in funcs: raise SystemExit('unknown command')
     funcs[cmd]()

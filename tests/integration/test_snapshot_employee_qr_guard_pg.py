@@ -114,7 +114,7 @@ def test_codified_sanitizer_produces_canonical_badges_and_fails_closed(synthetic
             with conn.cursor() as cur:
                 cur.execute(sql)
                 cur.execute("SELECT count(*) n, count(*) FILTER (WHERE qr='WF|EMP|'||employee_no "
-                            "AND employee_no ~ '^DEV-[0-9]{5}$') ok FROM employees")
+                            "AND employee_no ~ '^DEV-[0-9]{5,}$') ok FROM employees")
                 counts = cur.fetchone()
                 assert counts['n'] > 0 and counts['ok'] == counts['n']
                 cur.execute("SELECT count(*) n FROM employees WHERE qr LIKE 'DEV-WORKER-%%'")
@@ -128,3 +128,66 @@ def test_codified_sanitizer_produces_canonical_badges_and_fails_closed(synthetic
                     cur.execute(assertion)
         finally:
             conn.rollback()
+
+
+@pytest.fixture()
+def unicode_operation(seeded_factory, db):
+    # Shape of the PO6391 OP01/OP02 legacy labels: Vietnamese, non-ASCII bytes.
+    g = seeded_factory
+    qr = f'WF|OP|PO6391-{g["suffix"]}-OP01 Tiện thô – Đầu trục'
+    with db.cursor() as cur:
+        cur.execute('UPDATE operations SET qr=%s WHERE id=%s', (qr, g['operation_id']))
+    return dict(g, legacy_qr=qr)
+
+
+def test_sanitizer_keeps_unicode_operation_qr_and_lookup(unicode_operation):
+    g = unicode_operation
+    op_id = g['operation_id']
+    assert not g['legacy_qr'].isascii()
+    from mesflow.domain.qr_identity import resolve_operation_id
+    assert resolve_operation_id(g['legacy_qr']) == op_id
+    assert resolve_operation_id(f'WF|OPID|{op_id}') == op_id
+    sql = SANITIZER.read_text(encoding='utf-8')
+    with psycopg.connect(DATABASE_URL, row_factory=psycopg.rows.dict_row) as conn:
+        try:
+            with conn.cursor() as cur:
+                cur.execute('SELECT code,qr,convert_to(qr,%s) b FROM operations WHERE id=%s', ('UTF8', op_id))
+                before = cur.fetchone()
+                cur.execute(sql)
+                cur.execute('SELECT code,qr,convert_to(qr,%s) b FROM operations WHERE id=%s', ('UTF8', op_id))
+                after = cur.fetchone()
+        finally:
+            conn.rollback()
+    assert after == before and bytes(after['b']) == g['legacy_qr'].encode('utf-8')
+
+
+def test_snapshot_mode_flags_inactive_real_employee(db, synthetic):
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO employees(employee_no,name,department,position,qr,active) "
+                    "VALUES(%s,'Former Worker','TEST','Worker',%s,FALSE) RETURNING id",
+                    (f"FORMER-{synthetic['legacy_no']}", f"WF|EMP|FORMER-{synthetic['legacy_no']}"))
+        former = cur.fetchone()['id']
+    try:
+        result = run_guard(require_all_synthetic=True)
+        codes = {f.get('id'): f['code'] for f in result.failures}
+        assert codes[former] == 'UNSANITIZED_EMPLOYEE'
+        for no in synthetic['nos']:
+            assert synthetic['ids'][no] not in codes
+    finally:
+        with db.cursor() as cur:
+            cur.execute('DELETE FROM employees WHERE id=%s', (former,))
+
+
+def test_preflight_reads_operations_and_reports_unsanitized_db(unicode_operation):
+    from mesflow.services.dev_snapshot_preflight import run_preflight
+    result = run_preflight(activation=True)
+    assert not result['ok']
+    op_failures = [f for f in result['failures'] if f.get('area') == 'operation_qr'
+                   and f.get('id') == unicode_operation['operation_id']]
+    assert op_failures == []
+    assert result['non_ascii_operation_qr'] >= 1
+    codes = {f['code'] for f in result['failures']}
+    # Shared test DB is not a sanitized snapshot: real employees, no DEV secret.
+    assert {'UNSANITIZED_EMPLOYEE', 'INSTANCE_NOT_VERIFIED'} <= codes
+    login = [f for f in result['failures'] if f.get('area') == 'login']
+    assert (result['active_users'] == ['admin']) == (login == [])
