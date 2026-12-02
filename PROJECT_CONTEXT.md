@@ -25,7 +25,8 @@
   - Disposable copy of the DEV snapshot: staging PASS; 1,246 operations (287 non-ASCII PO6391) resolve, operation code/qr md5 identical before and after. Activation FAIL before `new-install`/`reset-password`, PASS after. Isolation FAIL when the source id equals the current id.
   - Live DEV `mesflow_snapshot_dev_20261201`, read-only activation gate with the DEV secret: PASS; employees, `system_meta` and users md5 unchanged; readiness 200.
 - **Review:** workspace-dc reviewed `629aed6` with no blocker; findings (lpad truncation, inactive rows, PGPASSFILE) are fixed in the follow-up commit.
-- **Remaining:** GitHub Actions for #65 stayed queued or pending. Merge needs the owner. The preflight ships only in images built after #65 (`.398` lacks it). The next DEV refresh must follow the runbook. Nothing was done to production, firmware, USB/OTA or the kiosk catalog.
+- **CI:** `d71ecf9` passed: PR run 46891452428 and push run 46891437397 SUCCESS (unit 464/11 skipped, static 1036/52, behavior 45/2, PG/API 685/3, Playwright 617). workspace-dc re-review: no blocker.
+- **Remaining:** Merge needs the owner. The preflight ships only in images built after #65 (`.398` lacks it). The next DEV refresh must follow the runbook. Nothing was done to production, firmware, USB/OTA or the kiosk catalog.
 
 ## Current handoff — Operation QR identity / clone safety
 - Operation QR identity fix merged in PR #63 at `fa8f54761b318e039e0900025bf874e92cabdb9c` (`71.0.0.398`); feature commit `6a2c9f500d3b134063b75d6e20e6fabd203aee01`. Exact `pull_request` CI run 46375292794 passed; GitHub reports no branch protection/review requirement. Release artifact built and deployed to the verified `PRODUCTION_TEST` target on 2026-11-30; receipt `/opt/mesflow/deploy-state.json`. Private evidence checkpoint: `/home/dell/workspace/task-artifacts/operation-qr-63-20261130.md`.
