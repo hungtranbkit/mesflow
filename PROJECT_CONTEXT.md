@@ -1,7 +1,14 @@
 # MESFlow project snapshot — 2026-12-02
 
-## Current handoff — DEV snapshot sanitizer + preflight (mesflow#64, PR #65)
-- Branch `agent/claude/dev-snapshot-qr-guard-64` off main `b7e1923`. **Root cause:** the 2026-12-01 DEV refresh sanitizer was an uncommitted inline psql heredoc, run in a tmpfs staging container (Codex session `01a220ff…`, committed run 2026-12-01T01:44:09Z). It caused three regressions:
+## Current handoff — DEV snapshot sanitizer + preflight (mesflow#64, PR #65 merged)
+- **Merged:** PR #65 merged 2026-12-02T14:51:47Z as `4c7a6a87e415c91ba941467d66c377fa24395de7` (head `5471db2`, merge pinned to that head). CI on `5471db2` passed (runs 46896848973, 46896836220). workspace-dc reviewed the incremental change (docs only) with no finding. Follow-up branch `agent/claude/dev-snapshot-activation-gate-64` adds `scripts/dev-snapshot/activate-dev-snapshot.sh`. It runs the activation gate, and only on PASS rewrites the compose `DATABASE_URL`/`WORKSHOP_DATABASE_URL` database name after a backup, with no restart. It also adds `tests/test_dev_snapshot_activation.py`: a fake-docker script test, plus a static scan that fails on any committed ad-hoc sanitizer (`'DEV-WORKER-'||`, a `dev-admin` rename, a `DEV-` employee rewrite outside the codified SQL).
+- **Post-merge validation (image `mesflow-app:main-4c7a6a8` built from the merge commit, disposable `--network none` tmpfs copy of DEV):**
+  - The staging name guard refused `mesflow-dev-postgres` (exit 3).
+  - The staging gate PASSED: 26/26 canonical employees, 1,246 operations (287 non-ASCII), operation md5 unchanged.
+  - Activation FAILED before `new-install`/`reset-password` (`DEV_ADMIN_PASSWORD_NOT_SET`, `INSTANCE_NOT_VERIFIED`) and PASSED after.
+  - `INSTANCE_ID_NOT_ISOLATED` was raised when the source id equals the current id, and one bare `DEV-WORKER` badge raised `SYNTHETIC_QR_NOT_CANONICAL`.
+  - Live DEV read-only gate PASSED: 0 failures, 0 warnings. All 572 PO6391 operations resolve by legacy QR and OPID, including all 287 Unicode ones. Live md5 is unchanged, readiness is 200, and DEV was not restarted (still image `dev-71.0.0.398-b7e1923`).
+- Original branch `agent/claude/dev-snapshot-qr-guard-64` off main `b7e1923`. **Root cause:** the 2026-12-01 DEV refresh sanitizer was an uncommitted inline psql heredoc, run in a tmpfs staging container (Codex session `01a220ff…`, committed run 2026-12-01T01:44:09Z). It caused three regressions:
   - bare `qr='DEV-WORKER-'||id`, so kiosks returned UNKNOWN_QR;
   - the admin was renamed `dev-admin`, so login failed;
   - a random instance id/binding with no DEV secret, so identity was UNVERIFIED and kiosk approval and OTA failed closed until a manual `new-install`.
@@ -26,7 +33,7 @@
   - Live DEV `mesflow_snapshot_dev_20261201`, read-only activation gate with the DEV secret: PASS; employees, `system_meta` and users md5 unchanged; readiness 200.
 - **Review:** workspace-dc reviewed `629aed6` with no blocker; findings (lpad truncation, inactive rows, PGPASSFILE) are fixed in the follow-up commit.
 - **CI:** `d71ecf9` passed: PR run 46891452428 and push run 46891437397 SUCCESS (unit 464/11 skipped, static 1036/52, behavior 45/2, PG/API 685/3, Playwright 617). workspace-dc re-review: no blocker.
-- **Remaining:** Merge needs the owner. The preflight ships only in images built after #65 (`.398` lacks it). The next DEV refresh must follow the runbook. Nothing was done to production, firmware, USB/OTA or the kiosk catalog.
+- **Remaining:** The preflight ships only in images built from `4c7a6a8` or later (`.398` lacks it). The next DEV refresh must follow the runbook, including step 6 `activate-dev-snapshot.sh` once the follow-up PR merges. Restarts must wait until the ESP soak ends. mesflow#64 stays open until a real refresh has gone through the codified scripts. Nothing was done to production, firmware, USB/OTA or the kiosk catalog.
 
 ## Current handoff — Operation QR identity / clone safety
 - Operation QR identity fix merged in PR #63 at `fa8f54761b318e039e0900025bf874e92cabdb9c` (`71.0.0.398`); feature commit `6a2c9f500d3b134063b75d6e20e6fabd203aee01`. Exact `pull_request` CI run 46375292794 passed; GitHub reports no branch protection/review requirement. Release artifact built and deployed to the verified `PRODUCTION_TEST` target on 2026-11-30; receipt `/opt/mesflow/deploy-state.json`. Private evidence checkpoint: `/home/dell/workspace/task-artifacts/operation-qr-63-20261130.md`.
