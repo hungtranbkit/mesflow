@@ -17,7 +17,7 @@ from mesflow.domain.policy import (LABELLED_TYPES,SETUP_TYPE,production_only_sql
                                    type_in_sql,type_is_sql,type_value_sql)
 from mesflow.core.upload_policy import validate_drawing_upload
 from mesflow.web.errors import api_error_response
-from mesflow.domain.qr_identity import printable_qr_payload_sql
+from mesflow.domain.qr_identity import employee_badge_payload_sql, printable_qr_payload_sql
 from mesflow.domain.trace import record_event
 
 # Loại Operation ĐƯỢC in tem QR, lấy từ mesflow.domain.policy. Trước đây
@@ -745,8 +745,8 @@ def qr_labels():
             # Keep the QR catalogue compatible with databases created by older
             # MESFlow releases. Only core employee columns are required here;
             # optional profile fields must never make the whole QR screen fail.
-            sql="""SELECT e.id,'EMPLOYEE' AS qr_type,e.employee_no AS code,e.name,
-                CASE WHEN COALESCE(e.qr,'')='' THEN 'WF|EMP|'||e.employee_no ELSE e.qr END AS qr_payload,
+            sql=f"""SELECT e.id,'EMPLOYEE' AS qr_type,e.employee_no AS code,e.name,
+                {employee_badge_payload_sql('e')} AS qr_payload,
                 ''::text AS group_name,''::text AS detail,
                 COALESCE(e.active,true) AS active,NULL::bigint AS production_order_id,NULL::text AS po_code
                 FROM employees e

@@ -352,8 +352,60 @@ def audit_integrity():
     print('Use --json for the full per-item detail.')
 
 
+
+def verify_snapshot_employee_qr():
+    """Read-only preflight before a sanitized DEV snapshot is published or
+    activated -- `mesflow verify-snapshot-employee-qr [--require-all-synthetic]
+    [--json]`. Exit 0 only when every synthetic employee badge is exactly
+    WF|EMP|<employee_no> in the stored row, the printed label, the kiosk
+    offline catalogue and the server lookup (mesflow#64). Exit 2 otherwise.
+    Never writes; genuine legacy badges are reported, never rewritten."""
+    from mesflow.services.snapshot_qr_guard import run_guard
+    result=run_guard(require_all_synthetic='--require-all-synthetic' in sys.argv)
+    if '--json' in sys.argv:
+        print(json.dumps(result.as_dict(),indent=2,default=str,ensure_ascii=False))
+    else:
+        print(f'checked={result.checked} synthetic={result.synthetic} '
+              f'failures={len(result.failures)} warnings={len(result.warnings)}')
+        for item in result.failures[:50]:
+            print(f"FAIL {item['code']} id={item.get('id', item.get('qr_owner_id'))} "
+                  f"employee_no={item.get('employee_no', item.get('qr_owner_no'))} "
+                  f"stored={item.get('stored_qr', item.get('payload'))!r} expected={item.get('expected')!r}")
+        print('SNAPSHOT_EMPLOYEE_QR=' + ('PASS' if result.ok else 'FAIL'))
+    if not result.ok:
+        raise SystemExit(2)
+
+
+
+def verify_dev_snapshot():
+    """Read-only preflight for a sanitized DEV snapshot -- `mesflow
+    verify-dev-snapshot [--activation] [--source-instance-id=<uuid>] [--json]`.
+    Checks employee badge QR (snapshot mode), operation QR lookup incl.
+    legacy Unicode, the single DEV `admin` login and instance isolation.
+    `--activation` (restored DEV DB, before DATABASE_URL points at it) also
+    requires instance identity VERIFIED and a real admin password. Exit 2 on
+    FAIL. Never writes (mesflow#64)."""
+    from mesflow.services.dev_snapshot_preflight import run_preflight
+    source=''
+    for arg in sys.argv:
+        if arg.startswith('--source-instance-id='): source=arg.split('=',1)[1].strip()
+    result=run_preflight(activation='--activation' in sys.argv,source_instance_id=source)
+    if '--json' in sys.argv:
+        print(json.dumps(result,indent=2,default=str,ensure_ascii=False))
+    else:
+        print(f"stage={result['stage']} employees={result['employees']} synthetic={result['synthetic_employees']} "
+              f"operations={result['operations']} non_ascii_op_qr={result['non_ascii_operation_qr']} "
+              f"active_users={result['active_users']} instance_state={result['instance_state']} "
+              f"failures={len(result['failures'])} warnings={len(result['warnings'])}")
+        for item in result['failures'][:50]:
+            print('FAIL '+json.dumps(item,default=str,ensure_ascii=False))
+        print('DEV_SNAPSHOT_PREFLIGHT='+('PASS' if result['ok'] else 'FAIL'))
+    if not result['ok']:
+        raise SystemExit(2)
+
+
 if __name__=='__main__':
     cmd=sys.argv[1] if len(sys.argv)>1 else ''
-    funcs={'wait-db':wait_db,'seed-admin':seed_admin,'seed-default-users':seed_default_users,'seed-super-admin':seed_super_admin,'seed-rbac':seed_rbac,'reset-admin':reset_admin,'reset-password':reset_password,'verify-schema':verify_schema,'record-deployment':record_deployment,'run-predictive':run_predictive,'reconcile-exceptions':reconcile_exceptions,'reconcile-shift-sessions':reconcile_shift_sessions,'audit-sessions':audit_sessions,'audit-integrity':audit_integrity}
+    funcs={'wait-db':wait_db,'seed-admin':seed_admin,'seed-default-users':seed_default_users,'seed-super-admin':seed_super_admin,'seed-rbac':seed_rbac,'reset-admin':reset_admin,'reset-password':reset_password,'verify-schema':verify_schema,'record-deployment':record_deployment,'run-predictive':run_predictive,'reconcile-exceptions':reconcile_exceptions,'reconcile-shift-sessions':reconcile_shift_sessions,'audit-sessions':audit_sessions,'audit-integrity':audit_integrity,'verify-snapshot-employee-qr':verify_snapshot_employee_qr,'verify-dev-snapshot':verify_dev_snapshot}
     if cmd not in funcs: raise SystemExit('unknown command')
     funcs[cmd]()
