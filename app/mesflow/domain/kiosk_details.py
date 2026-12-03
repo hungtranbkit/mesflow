@@ -85,6 +85,11 @@ def local_ip(value: Any) -> str | None:
         address = ipaddress.ip_address(value.strip())
     except ValueError:
         return None
+    # ipaddress accepts an IPv6 zone ("fe80::1%<anything>") and echoes it
+    # back verbatim, controls and lone surrogates included; a kiosk's LAN
+    # address never needs one, so reject it rather than store raw text.
+    if getattr(address, 'scope_id', None) is not None:
+        return None
     if address.is_unspecified or address.is_multicast:
         return None
     return str(address)

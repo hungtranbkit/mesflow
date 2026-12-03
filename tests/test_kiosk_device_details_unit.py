@@ -451,3 +451,12 @@ def test_lone_surrogates_become_null_instead_of_failing_the_heartbeat():
     assert d['wifi_ssid'] is None and d['reported_server_origin'] is None
     assert d['reported_mac'] == '84:C7:BB:79:39:6C' and d['boot_count'] == 3
     assert kd.ssid('\ud800') is None and kd.origin('https://\ud800') is None
+
+
+@pytest.mark.parametrize('raw', ['"fe80::1%\\ud800"', '"fe80::1%eth\\u0000"', '"fe80::1%eth0"'])
+def test_ipv6_zone_ids_are_rejected_so_no_raw_text_reaches_the_db(raw):
+    import json
+    value = json.loads(raw)
+    assert kd.local_ip(value) is None
+    assert kd.from_heartbeat({'device_details_version': 1, 'ip': value})['reported_local_ip'] is None
+    assert kd.local_ip('fe80::1') == 'fe80::1' and kd.local_ip('192.168.1.41') == '192.168.1.41'
