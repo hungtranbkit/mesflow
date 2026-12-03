@@ -1,6 +1,24 @@
 # MESFlow project snapshot — 2026-12-02
 
 
+
+## Current handoff — Durable kiosk credential revocation, B8 (2026-12-03)
+- Branch `agent/claude/kiosk-revoke-durable`, stacked on `agent/claude/login-hardening` (#70), because migration `0061` follows #70's `0060`.
+- **Defect:** `POST /api/kiosk-management/<id>/status` only flipped the status. PENDING/DISABLED kept `token_hash`, and a later `{ACTIVE}` revived the old (possibly leaked) token.
+- **Fix:** `KioskRepository.set_status` (`db/repositories/execution.py`) clears `token_hash` on every transition except ACTIVE→ACTIVE, so a legacy non-ACTIVE row that still has a hash is also cleaned on reactivation.
+  - It closes any approval window when leaving the current status, and returns `previous_status` / `token_revoked`.
+  - The route audits `KIOSK_STATUS_CHANGE {status, previous_status, token_revoked, device_uuid}`, and never echoes `token_hash` or `enroll_secret_hash` to the browser.
+- **New credential:** issued only through approve-enrollment → the device's own claim (an atomic, single-use UPDATE under `FOR UPDATE`), USB provisioning, or "Cấp token". USB provisioning still refuses previously bound identities, because `station_id` is kept.
+- **Migration `0061_kiosk_inactive_no_token`:**
+  - data only: clears hashes on non-ACTIVE rows and stale approval windows on non-PENDING rows;
+  - downgrade is a no-op (revoked credentials are never restored);
+  - no CHECK constraint, on purpose: existing defence-in-depth tests insert legacy non-ACTIVE rows that still carry a hash.
+- **CSRF guard:** `web/execution.py` `_require_same_origin_json()` on the kiosk credential admin routes (approve, status, approve-enrollment, USB challenge/complete, rename).
+  - It refuses `Sec-Fetch-Site: cross-site|same-site` and an `Origin` whose host ≠ the request Host (`MESFLOW_TRUSTED_ADMIN_ORIGINS` adds extra hosts for a Host-rewriting proxy).
+  - It requires an application/json body, except for the USB routes and rename.
+  - nginx and the test edge both preserve Host.
+- **Tests:** `tests/integration/test_kiosk_revoke_durable_pg.py` (16). `test_kiosk_display_numbers_pg.py` now asserts the hash is cleared after the DISABLED→ACTIVE round trip.
+
 ## Current handoff — Login hardening (2026-12-03 trust-boundary audit)
 - Branch `agent/claude/login-hardening` (PR #70) off main `9801f94`.
 - **Post-login redirect:** `/login?next=` used to reach `location.href` unchecked. That was an open redirect, and with `javascript:` it ran script in the origin. `web/app.py` `safe_next_url()` now allows same-origin paths only, and `static/login.js` `safeNext()` repeats the check.
@@ -8,9 +26,10 @@
   - **Lockout-DoS resistant (OWASP device cookies):** a successful login sets the signed `mf_login_device` cookie (itsdangerous, salt `mesflow-login-device-v1`, HttpOnly, SameSite=Lax, Path=/api/auth/login, `MESFLOW_LOGIN_DEVICE_COOKIE_DAYS`, default 180).
   - **Buckets:** failures are counted per cookie nonce (`details_json.device`), plus ONE bucket for unknown clients (`device=''`). A guesser throttles only unknown clients; the user's known browsers keep working.
   - **Cookies that don't count:** tampered cookies, cookies signed with another key, and cookies issued to another user are all treated as unknown clients.
+  - **Kiosk-mode logins** (shared walk-up terminals) never get the device cookie and stay unknown clients.
   - **Bounded audit growth:** `LOGIN_THROTTLED` is written at most once per minute per bucket (`recently_throttled`).
 - **Migration `0060_audit_login_failure_index`:** a partial index on `LOGIN_FAILED` rows, built CONCURRENTLY, with a downgrade.
-- **Tests:** `tests/test_login_hardening_unit.py` and `tests/integration/test_login_hardening_pg.py` (36 pass on an isolated stack).
+- **Tests:** `tests/test_login_hardening_unit.py` and `tests/integration/test_login_hardening_pg.py` (37 pass on an isolated stack; unit/static/behavior 1540 passed, 58 skipped).
 - **Residual:**
   - A new or unknown device can be throttled for the window while an attack is going on.
   - There is no per-IP limit (`X-Forwarded-For` is spoofable behind the tunnel).

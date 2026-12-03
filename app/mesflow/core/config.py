@@ -134,6 +134,10 @@ class Settings:
     # request). "1" is a temporary bridge for tokenless hardware only and
     # logs a warning on every use.
     allow_legacy_tokenless_kiosk: bool = _bool("MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK", "0")
+    # Extra host[:port] values (comma-separated) accepted in the Origin header
+    # of kiosk credential admin routes, for a proxy that rewrites Host. Empty
+    # by default: the Origin host must equal the request Host.
+    trusted_admin_origins: str = os.environ.get("MESFLOW_TRUSTED_ADMIN_ORIGINS", "")
     action_log_enabled: bool = _bool("MESFLOW_ACTION_LOG_ENABLED", "1")
     action_log_get_requests: bool = _bool("MESFLOW_ACTION_LOG_GET_REQUESTS", "0")
     action_log_slow_ms: int = int(os.environ.get("MESFLOW_ACTION_LOG_SLOW_MS", "1500"))

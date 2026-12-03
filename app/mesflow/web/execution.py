@@ -136,6 +136,7 @@ def register():
 @roles_required('admin','manager')
 def approve(identity_id):
     try:
+        _require_same_origin_json()
         row,token=KioskRepository().approve(identity_id,int((request.get_json(silent=True) or {})['station_id']))
         AuditRepository().log(str(session.get('username','')),'KIOSK_APPROVE','kiosk_identity',str(identity_id),{'station_id':int((request.get_json(silent=True) or {})['station_id'])})
         return jsonify(ok=True,identity=row,token=token)
@@ -411,6 +412,29 @@ def _require_device_token(identity):
     raise PermissionDeniedError(
         'KIOSK_TOKEN_REQUIRED: kiosk token không hợp lệ cho thiết bị này -- cần liên kết lại qua /kiosk-management.')
 
+def _require_same_origin_json(require_json=True):
+    """CSRF guard for session-authenticated kiosk credential routes.
+    Browsers mark every fetch with Sec-Fetch-Site; a request initiated by
+    another site -- including a sibling subdomain, which SameSite=Lax cookies
+    do NOT stop -- is refused. Requiring an application/json body also forces
+    a CORS preflight that this app never answers, so a plain HTML form or
+    text/plain beacon cannot reach the handler even from old browsers."""
+    from mesflow.domain.errors import PermissionDeniedError
+    site=str(request.headers.get('Sec-Fetch-Site') or '').strip().lower()
+    if site in ('cross-site','same-site'):
+        raise PermissionDeniedError('CROSS_SITE_REQUEST_REFUSED: thao tác quản trị kiosk phải gửi từ chính trang MESFlow.')
+    origin=str(request.headers.get('Origin') or '').strip()
+    if origin:
+        from urllib.parse import urlsplit
+        from mesflow.core.config import settings
+        host=(urlsplit(origin).netloc if origin.lower()!='null' else '').lower()
+        allowed={str(request.host or '').lower()}|{x.strip().lower() for x in settings.trusted_admin_origins.split(',') if x.strip()}
+        if not host or host not in allowed:
+            raise PermissionDeniedError('CROSS_SITE_REQUEST_REFUSED: Origin không khớp với MESFlow.')
+    if require_json and not request.is_json:
+        raise PermissionDeniedError('JSON_REQUIRED: thao tác quản trị kiosk chỉ nhận application/json.')
+
+
 def _kiosk_enrollment_response(body):
     state,row,token=KioskRepository().enrollment_contact(body,request.remote_addr or '')
     if state=='ACTIVATED':
@@ -583,6 +607,7 @@ def kiosk_management_events(device_uuid):
 @roles_required('admin','manager')
 def kiosk_management_rename(identity_id):
     try:
+        _require_same_origin_json(False)
         body=request.get_json(silent=True)
         if not isinstance(body,dict) or set(body)!={'device_name'}:
             raise ValueError('Chỉ gửi tên kiosk trong trường device_name.')
@@ -598,8 +623,12 @@ def kiosk_management_rename(identity_id):
 @roles_required('admin','manager')
 def kiosk_management_status(identity_id):
     try:
+        _require_same_origin_json()
         body=request.get_json(silent=True) or {}; row=KioskRepository().set_status(identity_id,body.get('status'),body.get('station_id'))
-        AuditRepository().log(str(session.get('username','')),'KIOSK_STATUS_CHANGE','kiosk_identity',str(identity_id),body)
+        AuditRepository().log(str(session.get('username','')),'KIOSK_STATUS_CHANGE','kiosk_identity',str(identity_id),
+                              {'status':row.get('status'),'previous_status':row.get('previous_status'),'station_id':body.get('station_id'),
+                               'token_revoked':row.get('token_revoked'),'device_uuid':row.get('device_uuid')})
+        row.pop('token_hash',None); row.pop('enroll_secret_hash',None)
         return jsonify(ok=True,item=row)
     except Exception as exc:return err(exc)
 
@@ -613,6 +642,7 @@ def kiosk_management_approve_enrollment(identity_id):
     try:
         from mesflow.core import instance_identity
         from mesflow.domain.errors import PermissionDeniedError
+        _require_same_origin_json()
         body=request.get_json(silent=True) or {}
         inst=instance_identity.current()
         if inst.get('state')!='VERIFIED':
@@ -630,6 +660,7 @@ def kiosk_management_approve_enrollment(identity_id):
 def kiosk_management_usb_enrollment_challenge(identity_id):
     """Start a short challenge for the ESP physically attached over USB."""
     try:
+        _require_same_origin_json(False)
         from mesflow.domain.errors import PermissionDeniedError
         inst=instance_identity.current()
         if inst.get('state')!='VERIFIED':
@@ -644,6 +675,7 @@ def kiosk_management_usb_enrollment_challenge(identity_id):
 def kiosk_management_usb_enrollment_complete(identity_id):
     """Verify the connected ESP's one-time proof and open its claim window."""
     try:
+        _require_same_origin_json(False)
         from mesflow.domain.errors import PermissionDeniedError
         inst=instance_identity.current()
         if inst.get('state')!='VERIFIED':
