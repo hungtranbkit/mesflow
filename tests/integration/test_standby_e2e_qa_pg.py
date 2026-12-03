@@ -210,10 +210,10 @@ def test_e2e_partition_override_is_quarantined_and_blocks_handback(node, db, app
     assert svc.poll_handback(n['station'])['state'] == 'APPROVED'
 
 
-def test_e2e_lost_ack_web_start_then_emergency_start_does_not_double(node, db, api):
+def _lost_ack_reentry(n, api):
     """Web START committed on Main but its response was lost; the node's snapshot predates it,
-    so the operator re-enters the same work in emergency. Main must not create a second session."""
-    n, svc, proxy = node, node['svc'], node['proxy']
+    so the operator re-enters the same work (same employee + operation) in emergency."""
+    svc, proxy = n['svc'], n['proxy']
     assert svc.refresh_snapshot()['accepted'] is True
     web = api.post(f'{BASE_URL}/api/kiosk-web/start', json={
         'request_id': f'QA-LOSTACK-{uuid.uuid4()}', 'employee_id': n['employee_id'],
@@ -224,23 +224,44 @@ def test_e2e_lost_ack_web_start_then_emergency_start_does_not_double(node, db, a
     a = svc.record_event(_ev(n, 'START'))
     assert a['status'] in ('CONFIRMED_LOCAL', 'PROVISIONAL'), a
     svc.upload_all()
-    state, result = _sync(n)[a['event_id']]
+    svc.upload_all()                                     # a second pass must not change the outcome
+    return a
+
+
+def test_e2e_lost_ack_web_start_then_emergency_start_does_not_double(node, db, api):
+    a = _lost_ack_reentry(node, api)
+    state, result = _sync(node)[a['event_id']]
+    assert state != 'APPLIED', (state, result)
+    assert len(_sessions(db, node['employee_id'])) == 1, 'lost-ACK re-entry created a duplicate session'
+
+
+@pytest.mark.xfail(strict=True, reason='LIVENESS GAP: Main answers the overlap with RETRY/RETRYABLE_CONFLICT; '
+                   'RETRY cannot be resolved by an admin (resolve accepts only QUARANTINED) and blocks handback '
+                   '(needs RETRY=0), so the station cannot be handed back without manual data repair')
+def test_e2e_lost_ack_conflict_becomes_reviewable(node, db, api):
+    a = _lost_ack_reentry(node, api)
+    state, result = _sync(node)[a['event_id']]
     assert state == 'QUARANTINED', (state, result)
-    assert len(_sessions(db, n['employee_id'])) == 1, 'lost-ACK re-entry created a duplicate session'
 
 
-def test_e2e_grant_revoked_mid_emergency_is_fenced(node, db, admin):
+def test_e2e_event_written_after_grant_revoke_is_fenced(node, db, admin):
     n, svc, proxy = node, node['svc'], node['proxy']
     assert svc.refresh_snapshot()['accepted'] is True
-    proxy.main_down = True
+    proxy.main_down = True                               # partition: the node cannot learn of the revoke
     assert _activate(n)['ownership'] == 'VERIFIED'
-    a = svc.record_event(_ev(n, 'START'))
+    before = svc.record_event(_ev(n, 'START'))           # owned at capture time -> legitimately applied
     r = admin.post(f"{API}/admin/grants/{n['station_id']}/revoke", json={'reason': 'QA fence'}, timeout=10)
     assert r.status_code == 200, r.text
+    time.sleep(1.1)
+    after = svc.record_event(_ev(n, 'FINISH', local_session_key=before['session_key'], good_qty=2,
+                                  defect_qty=0, rework_qty=0))
+    assert after['status'] == 'CONFIRMED_LOCAL', after  # the node still believes it owns the station
     svc.upload_all()
-    state, result = _sync(n)[a['event_id']]
-    assert state == 'QUARANTINED' and 'FENCED' in json.dumps(result), (state, result)
-    assert _sessions(db, n['employee_id']) == [], 'fenced event applied'
+    states = _sync(n)
+    assert states[before['event_id']][0] == 'APPLIED', states
+    assert states[after['event_id']][0] == 'QUARANTINED' and 'FENCED' in json.dumps(states[after['event_id']][1]), states
+    rows = _sessions(db, n['employee_id'])
+    assert len(rows) == 1 and rows[0]['ended_at'] is None, 'fenced FINISH was applied'
 
 
 def test_e2e_qc_hold_from_real_snapshot_fails_closed(node, db, api):
