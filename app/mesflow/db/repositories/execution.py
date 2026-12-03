@@ -268,7 +268,7 @@ class KioskRepository:
                 return self._ensure_display_number(cur,row),token
     def verify_token(self,device_uuid:str,token:str):
         row=fetch_one("SELECT * FROM kiosk_identities WHERE device_uuid=%s AND status='ACTIVE'",(device_uuid,))
-        if not row or hashlib.sha256(token.encode()).hexdigest()!=row['token_hash']:
+        if not row or not self.token_matches(row.get('token_hash'),token):
             raise RepositoryError('invalid kiosk token')
         return row
     def verify_token_any(self,token:str):
@@ -280,35 +280,95 @@ class KioskRepository:
         if not row:
             raise RepositoryError('invalid kiosk token')
         return row
-    def heartbeat(self,device_uuid:str,data:dict[str,Any]):
+    # Identity columns an authenticated heartbeat refreshes, and the device
+    # details (migration 0063) it reports. Unauthenticated heartbeats touch
+    # none of them -- see record_unverified_heartbeat().
+    _HB_IDENTITY_FIELDS=('firmware_version','firmware_build','hardware_model','hardware_profile','firmware_artifact_id',
+                         'ota_capable','boot_id','uptime_seconds','boot_reason')
+    _HB_DETAIL_FIELDS=('details_schema_version','wifi_ssid','reported_mac','reported_local_ip','reported_server_origin',
+                       'observed_server_origin','boot_count','reset_reason','abnormal_boot_streak')
+
+    _HB_VOLATILE_FIELDS=frozenset({'uptime_seconds'})
+
+    @staticmethod
+    def token_matches(token_hash:Any,token:Any)->bool:
+        """Constant-time check of a presented kiosk token against the stored
+        sha256. An identity without a stored hash never matches."""
+        token=str(token or '').strip();stored=str(token_hash or '')
+        if not token or not stored: return False
+        return hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(),stored)
+
+    def heartbeat(self,device_uuid:str,data:dict[str,Any],details:dict[str,Any]|None=None):
+        """Record a heartbeat that ALREADY proved the kiosk token (callers:
+        /kiosk/heartbeat, /station/heartbeat and /kiosk/v2/heartbeat after
+        token_matches). `details` is mesflow.domain.kiosk_details output.
+
+        The kiosk_status row is refreshed every time (it is the liveness
+        signal). The identity row is written only when a value changed or the
+        verified timestamp is older than a minute, so a steady kiosk costs one
+        identity write per minute, not one per heartbeat, and no audit row."""
+        from mesflow.domain import kiosk_details as kd
         with transaction() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT boot_id,boot_seen_at,boot_seen_at>CURRENT_TIMESTAMP-INTERVAL '15 minutes' boot_recent FROM kiosk_identities WHERE device_uuid=%s AND status='ACTIVE' FOR UPDATE",(device_uuid,))
-                previous_boot=cur.fetchone() or {};new_boot=str(data.get('boot_id') or '')[:120]
-                boot_loop=bool(new_boot and previous_boot.get('boot_id') and new_boot!=previous_boot.get('boot_id') and previous_boot.get('boot_recent') and int(data.get('uptime_seconds',0) or 0)<300)
-                cur.execute("""UPDATE kiosk_identities SET firmware_version=%s,firmware_build=%s,hardware_model=%s,
-                               hardware_profile=%s,firmware_artifact_id=%s,
-                               ota_capable=%s,boot_id=%s,uptime_seconds=%s,boot_reason=%s,
-                               boot_seen_at=CASE WHEN boot_id<>%s AND %s<>'' THEN CURRENT_TIMESTAMP ELSE boot_seen_at END,
-                               last_seen_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
-                               WHERE device_uuid=%s AND status='ACTIVE'
-                               RETURNING id,device_uuid,status,station_id,display_number""",
-                            (str(data.get('firmware_version') or data.get('app_version') or ''),str(data.get('firmware_build') or ''),
-                             str(data.get('hardware_model') or ''),str(data.get('hardware_profile') or '')[:80],str(data.get('firmware_artifact_id') or '')[:64],
-                             bool(data.get('ota_capable',False)),new_boot,int(data.get('uptime_seconds',0) or 0),
-                             str(data.get('boot_reason') or '')[:120],new_boot,new_boot,device_uuid))
-                identity=cur.fetchone()
-                if not identity: raise NotFoundError('active kiosk identity not found')
+                cols=','.join(self._HB_IDENTITY_FIELDS+self._HB_DETAIL_FIELDS)
+                cur.execute(f"""SELECT id,device_uuid,status,station_id,display_number,{cols},
+                    boot_seen_at>CURRENT_TIMESTAMP-INTERVAL '15 minutes' boot_recent,
+                    (details_verified_at IS NULL OR details_verified_at<CURRENT_TIMESTAMP-INTERVAL '60 seconds') verified_due
+                    FROM kiosk_identities WHERE device_uuid=%s AND status='ACTIVE' FOR UPDATE""",(device_uuid,))
+                current=cur.fetchone()
+                if not current: raise NotFoundError('active kiosk identity not found')
+                uptime=kd.bounded_int(data.get('uptime_seconds'),0,kd.MAX_UPTIME_SECONDS) or 0
+                new={'firmware_version':str(data.get('firmware_version') or data.get('app_version') or '')[:80],
+                     'firmware_build':str(data.get('firmware_build') or '')[:80],
+                     'hardware_model':str(data.get('hardware_model') or '')[:80],
+                     'hardware_profile':str(data.get('hardware_profile') or '')[:80],
+                     'firmware_artifact_id':str(data.get('firmware_artifact_id') or '')[:64],
+                     'ota_capable':bool(data.get('ota_capable',False)),
+                     'boot_id':str(data.get('boot_id') or '')[:120],
+                     'uptime_seconds':uptime,
+                     'boot_reason':str(data.get('boot_reason') or '')[:120]}
+                if details is not None:
+                    new.update({k:details.get(k) for k in self._HB_DETAIL_FIELDS})
+                new_boot=new['boot_id']
+                boot_loop=bool(new_boot and current.get('boot_id') and new_boot!=current.get('boot_id') and current.get('boot_recent') and uptime<300)
+                identity={k:current[k] for k in ('id','device_uuid','status','station_id','display_number')}
+                # uptime_seconds moves on every heartbeat (firmware sends
+                # millis()/1000), so it never counts as a change by itself; it
+                # is refreshed with the once-a-minute verified write instead.
+                changed=[k for k,v in new.items() if k not in self._HB_VOLATILE_FIELDS and v!=current.get(k)]
+                if changed or current.get('verified_due'):
+                    assignments=','.join(f'{k}=%s' for k in new)
+                    cur.execute(f"""UPDATE kiosk_identities SET {assignments},
+                                   boot_seen_at=CASE WHEN boot_id<>%s AND %s<>'' THEN CURRENT_TIMESTAMP ELSE boot_seen_at END,
+                                   details_verified_at=CURRENT_TIMESTAMP,
+                                   last_seen_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+                                   WHERE id=%s
+                                   RETURNING id,device_uuid,status,station_id,display_number""",
+                                (*new.values(),new_boot,new_boot,current['id']))
+                    identity=cur.fetchone()
                 identity=self._ensure_display_number(cur,identity)
                 cur.execute("""INSERT INTO kiosk_status(device_uuid,station_id,ui_state,health_state,queue_size,wifi_rssi,free_heap,last_error,last_heartbeat_at,updated_at)
                 VALUES(%s,%s,%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                 ON CONFLICT(device_uuid) DO UPDATE SET station_id=EXCLUDED.station_id,ui_state=EXCLUDED.ui_state,
                 health_state=EXCLUDED.health_state,queue_size=EXCLUDED.queue_size,wifi_rssi=EXCLUDED.wifi_rssi,
                 free_heap=EXCLUDED.free_heap,last_error=EXCLUDED.last_error,last_heartbeat_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
-                RETURNING *""",(device_uuid,identity['station_id'],str(data.get('ui_state','UNKNOWN')),str(data.get('health_state','OK')),int(data.get('queue_size',0) or 0),data.get('wifi_rssi'),data.get('free_heap'),'OTA_BOOT_LOOP_SUSPECTED' if boot_loop else str(data.get('last_error',''))))
+                RETURNING *""",(device_uuid,identity['station_id'],str(data.get('ui_state') or 'UNKNOWN')[:40],str(data.get('health_state') or 'OK')[:40],
+                                 kd.bounded_int(data.get('queue_size'),0,1_000_000) or 0,kd.bounded_int(data.get('wifi_rssi'),-127,0),
+                                 kd.bounded_int(data.get('free_heap'),0,2**31-1),'OTA_BOOT_LOOP_SUSPECTED' if boot_loop else str(data.get('last_error') or '')[:500]))
                 status=cur.fetchone()
                 status['display_number']=identity.get('display_number')
                 return status
+
+    def record_unverified_heartbeat(self,device_uuid:str)->None:
+        """A heartbeat for an ACTIVE identity that did not prove its token.
+        Only the "seen unverified" marker moves, at most once a minute; the
+        identity, its network details, kiosk_status and the online state are
+        left exactly as the last authenticated heartbeat set them."""
+        from mesflow.db.connection import execute
+        execute("""UPDATE kiosk_identities SET last_unverified_heartbeat_at=CURRENT_TIMESTAMP
+                   WHERE device_uuid=%s AND status='ACTIVE'
+                   AND (last_unverified_heartbeat_at IS NULL OR last_unverified_heartbeat_at<CURRENT_TIMESTAMP-INTERVAL '60 seconds')""",
+                (device_uuid,))
 
     def heartbeat_web_demo(self,device_uuid:str,data:dict[str,Any]):
         """Heartbeat for the browser demo kiosk.
@@ -363,6 +423,10 @@ class KioskRepository:
           ki.hardware_profile,CASE WHEN ki.status='PENDING' THEN upper(left(ki.enroll_secret_hash,6)) ELSE '' END enrollment_code,ki.enroll_station_code,ki.enroll_approved_until,
           COALESCE(ki.status='PENDING' AND ki.enroll_approved_until>CURRENT_TIMESTAMP,FALSE) enrollment_window_open,
           ki.last_sequence_received,ki.duplicate_replay_count,ki.last_generation_id,
+          ki.firmware_build,ki.uptime_seconds,ki.boot_reason,ki.details_schema_version,ki.wifi_ssid,ki.reported_mac,ki.reported_local_ip,
+          ki.reported_server_origin,ki.observed_server_origin,ki.boot_count,ki.reset_reason,ki.abnormal_boot_streak,
+          ki.details_verified_at,ki.last_unverified_heartbeat_at,NULLIF(ki.usb_provision_mac,'') usb_provision_mac,
+          CURRENT_TIMESTAMP server_now,
           s.code station_code,s.name station_name,s.workshop,s.production_line,
           ks.ui_state,ks.health_state,ks.queue_size,ks.wifi_rssi,ks.free_heap,ks.last_error,ks.last_heartbeat_at,
           CASE WHEN ks.last_heartbeat_at>=CURRENT_TIMESTAMP-INTERVAL '2 minutes' THEN TRUE ELSE FALSE END online,
@@ -375,7 +439,16 @@ class KioskRepository:
           (SELECT MAX(ce.processed_at) FROM kiosk_client_events ce WHERE ce.kiosk_id=ki.device_uuid) last_offline_sync_at
         FROM kiosk_identities ki LEFT JOIN stations s ON s.id=ki.station_id LEFT JOIN kiosk_status ks ON ks.device_uuid=ki.device_uuid
         ORDER BY online DESC,open_error_count DESC,ki.status,ki.device_name,ki.device_uuid""",(generation.get('generation_id',''),))
-        return {'summary':dict(summary),'kiosks':[dict(x) for x in kiosks],'generation':dict(generation)}
+        from mesflow.domain import kiosk_details as kd
+        rows=[]
+        for x in kiosks:
+            row=dict(x)
+            # Labels, not facts: the device's claim and what this server saw
+            # are classified separately and never merged into one value.
+            row['reported_server_env']=kd.classify_origin(row.get('reported_server_origin'))
+            row['observed_server_env']=kd.classify_origin(row.get('observed_server_origin'))
+            rows.append(row)
+        return {'summary':dict(summary),'kiosks':rows,'generation':dict(generation)}
 
     # ---- Admin-approved hardware enrollment (migration 0056) -------------
     # One device at a time: the device proves possession of its own 256-bit
