@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MESFlow Standby · Trạng thái</title>
+<link rel="stylesheet" href="/kiosk.css">
+</head>
+<body>
+<header class="bar"><div class="brand">MESFlow <span>Standby</span> · Trạng thái</div><a class="meta" href="/">← Kiosk</a><span id="updated" class="meta"></span></header>
+<main>
+  <div class="grid">
+    <section class="card"><h2>Nhật ký</h2><ul id="journal" class="list"></ul></section>
+    <section class="card"><h2>Dữ liệu đã ký (snapshot)</h2><ul id="snapshot" class="list"></ul></section>
+    <section class="card"><h2>Trạm</h2><ul id="stations" class="list"></ul></section>
+    <section class="card"><h2>Đồng bộ lên Main</h2><ul id="sync" class="list"></ul></section>
+  </div>
+</main>
+<script src="/dashboard.js"></script>
+</body>
+</html>

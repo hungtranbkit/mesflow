@@ -96,3 +96,14 @@ def test_journal_keeps_no_raw_qr_only_hashes(active):
     active.record_event(ev())
     row = active.journal.q1('SELECT * FROM events')
     assert 'WF|' not in str(row)
+
+
+def test_open_sessions_rebuilt_from_journal_after_restart(active, make_service):
+    s = active.record_event(ev())
+    active.record_event(ev(emp='WF|EMP|E002'))
+    active.record_event(ev('FINISH', local_session_key=s['session_key'], good_qty=1))
+    active.journal.db.execute('DELETE FROM open_sessions')          # derived table lost/corrupted
+    active.journal.close()
+    again = make_service()
+    assert [x['employee_no'] for x in again.open_sessions('ST1')] == ['E002']
+    assert again.record_event(ev(emp='WF|EMP|E002'))['reasons'] == ['ALREADY_OPEN']

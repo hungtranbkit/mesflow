@@ -55,6 +55,12 @@ CREATE TABLE IF NOT EXISTS events(
   sync_state TEXT NOT NULL DEFAULT 'PENDING', sync_result TEXT NOT NULL DEFAULT '{}', synced_at REAL);
 CREATE INDEX IF NOT EXISTS ix_events_sync ON events(sync_state, seq);
 CREATE INDEX IF NOT EXISTS ix_events_session ON events(station_code, session_key);
+CREATE INDEX IF NOT EXISTS ix_events_session_key ON events(session_key, event_type);
+-- Derived, rebuilt from `events` at every open: sessions STARTed and not yet
+-- FINISHed. Kept in the same transaction as each event so a scan is O(open).
+CREATE TABLE IF NOT EXISTS open_sessions(
+  session_key TEXT PRIMARY KEY, station_code TEXT NOT NULL, start_seq INTEGER NOT NULL REFERENCES events(seq));
+CREATE INDEX IF NOT EXISTS ix_open_sessions_station ON open_sessions(station_code);
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
   detail TEXT NOT NULL, prev_hash TEXT NOT NULL, row_hash TEXT NOT NULL);
@@ -105,6 +111,18 @@ class Journal:
         problem = self.verify()
         if problem:
             self.read_only_reason = 'CHAIN_OR_INTEGRITY:' + problem
+        else:
+            self._rebuild_open_sessions()
+
+    def _rebuild_open_sessions(self) -> None:
+        def fn(c):
+            c.execute('DELETE FROM open_sessions')
+            c.execute("""INSERT INTO open_sessions(session_key,station_code,start_seq)
+                         SELECT s.session_key, s.station_code, s.seq FROM events s
+                          WHERE s.event_type='START' AND s.session_key<>'' AND s.status IN ('CONFIRMED_LOCAL','PROVISIONAL')
+                            AND NOT EXISTS(SELECT 1 FROM events f WHERE f.session_key=s.session_key AND f.event_type='FINISH'
+                                           AND f.status IN ('CONFIRMED_LOCAL','PROVISIONAL'))""")
+        self._write(fn, check_space=False)
 
     # ------------------------------------------------------------------ core
     def free_mb(self) -> float:
@@ -262,6 +280,12 @@ class Journal:
             cols = list(EVENT_CHAIN_FIELDS) + ['prev_hash', 'row_hash']
             c.execute(f'INSERT INTO events({",".join(cols)}) VALUES({",".join("?" * len(cols))})',
                       tuple(body[k] for k in EVENT_CHAIN_FIELDS) + (prev, h))
+            if body['status'] in ('CONFIRMED_LOCAL', 'PROVISIONAL') and body['session_key']:
+                if body['event_type'] == 'START':
+                    c.execute('INSERT INTO open_sessions(session_key,station_code,start_seq) VALUES(?,?,?)',
+                              (body['session_key'], body['station_code'], seq))
+                elif body['event_type'] == 'FINISH':
+                    c.execute('DELETE FROM open_sessions WHERE session_key=?', (body['session_key'],))
             self._audit(c, actor, 'EVENT_' + str(row['status']), {'event_id': row['event_id'], 'seq': seq})
             return seq
         with self.lock:
@@ -269,11 +293,8 @@ class Journal:
             return self.q1('SELECT * FROM events WHERE seq=?', (seq,))
 
     def open_local_sessions(self, station_code: str) -> dict[str, dict]:
-        rows = self.q("""SELECT s.* FROM events s WHERE s.station_code=? AND s.event_type='START'
-                           AND s.status IN ('CONFIRMED_LOCAL','PROVISIONAL')
-                           AND NOT EXISTS(SELECT 1 FROM events f WHERE f.event_type='FINISH'
-                                          AND f.session_key=s.session_key AND f.status IN ('CONFIRMED_LOCAL','PROVISIONAL'))""",
-                      (station_code,))
+        rows = self.q("""SELECT e.* FROM open_sessions o JOIN events e ON e.seq=o.start_seq
+                          WHERE o.station_code=?""", (station_code,))
         return {r['session_key']: r for r in rows}
 
     def pending_upload(self, limit: int = 25) -> list[dict]:
