@@ -101,6 +101,75 @@ Cần đúng 1 file adapter (không sửa kịch bản):
 
 - Snapshot hiện có lộ được khi bật cờ compat (§3). Implementation standby nên kiểm token và **từ chối chạy** nếu Main báo đang ở chế độ tokenless.
 
-## 9. Còn pending
-- Implementation của Dell (migration 0064, `/api/standby/v1`) **chưa được push** khi viết tài liệu này. Bound M01..M10 / L01..L10 đang SKIP `PENDING_INTEGRATION`.
-- Khi PR xuất hiện: chạy `python tests/standby_qa/discover.py` trên commit đó, viết adapter, cập nhật `contract.json` (`status: bound`, SHA), rồi chạy CI hosted.
+## 9. Kết quả trên implementation thật (PR #83, ADR-002)
+- **Nhánh tích hợp riêng của QA:** `qa/standby-integration-269ce8b` = Dell `446b2c9` + harness. Không sửa branch Dell.
+- **CI hosted:** run **47108209820** (commit `e6d10fe`): **success**. Gồm Python/PostgreSQL 761 passed + 2 xfailed, và Playwright 623 passed.
+- **Discover** trên code Dell: 15 route `/api/standby/v1/*` và migration `0064_local_standby`. `test_standby_surface_default_off_and_writes_nothing` probe **cả 15 route** trên API mặc định (flag unset), admin và ẩn danh: **không route nào trả 2xx, không ghi bảng nghiệp vụ.**
+
+### 9.1 Laptop: node thật (`tests/test_standby_qa_bound_dell_local.py`, ngưỡng DEV 1 h/12 h qua `Config`)
+| Kịch bản | Kết quả |
+| --- | --- |
+| L01 no writes in standby, refresh chỉ GET | PASS |
+| L02 snapshot ký sai / lùi version / key lạ | PASS |
+| L03 stale 1 h → `SNAPSHOT_STALE`; 12 h → START bị chặn, FINISH được | PASS |
+| L04 revoke / QC hold fail-closed; ownership chưa xác minh → provisional | PASS |
+| L05 bật Emergency chỉ bằng tay (vai trò + PIN + Main probe fail) | PASS |
+| L06 không tự failback | PASS phần không-failback. Bước "drain" **không có trong ADR-002**; handback/receipt được kiểm ở e2e |
+| L07 `UNKNOWN_PRIOR_OUTCOME` theo cửa sổ thời gian | **XFAIL (độ lệch thiết kế)**, xem F3 |
+| L08 `kill -9` sau ACK: không mất ACK, `seq` không tái dùng, `integrity_check` ok | PASS |
+| L09 đầy đĩa (`RLIMIT_FSIZE`): không ACK giả, fail-closed `JOURNAL_READ_ONLY`, ghi lại được sau khi có chỗ | PASS |
+| L10 giữ timestamp lúc ghi | PASS |
+| grant hợp lệ → `CONFIRMED_LOCAL`; không grant → `PROVISIONAL(OWNERSHIP_UNVERIFIED)` | PASS |
+
+### 9.2 Main ↔ laptop end-to-end (`tests/integration/test_standby_e2e_qa_pg.py`)
+| Test | Kết quả |
+| --- | --- |
+| Luồng confirmed. Gồm: chỉ GET ở chế độ thường; `STANDBY_NOT_ACTIVE`; `MAIN_REACHABLE` chặn bật; lost-ACK kiosk → `duplicate`; khác hash → `IDEMPOTENCY_PAYLOAD_CONFLICT`; import mất ACK sau commit rồi gửi lại → **1 phiên**, good=5; **timestamp gốc** (sai lệch < 1 s, import trễ ≥ 3 s); reconcile khớp; **không tự failback**; handback chặn ghi; người duyệt thứ hai approve → receipt ký → NORMAL | PASS |
+| Partition (admin override khi Main còn sống) → `PROVISIONAL_ONLY` → QUARANTINED, không tạo phiên; approve bị **409** cho tới khi resolve/discard | PASS |
+| Lost-ACK web START (đã commit) rồi nhập lại trong Emergency → **không đếm đôi** | PASS |
+| Lost-ACK đó phải đưa ra review được | **XFAIL**, xem F2 |
+| Sự kiện ghi **sau** khi grant bị thu hồi → `FENCED`; sự kiện trước thu hồi vẫn áp dụng (đúng thiết kế) | PASS |
+| QC hold thật trong snapshot ký → START bị `QC_HOLD` | PASS |
+| Người bật Emergency **không** được tự duyệt handback | **XFAIL**, xem F1 |
+
+### 9.3 Phát hiện (đã báo trên PR #83)
+- **F1 (trung bình), bốn mắt:**
+  - `approve_handback` / `resolve` **không** kiểm `approver ≠ activated_by`;
+  - người bật Emergency bằng PIN có thể tự resolve quarantine và tự duyệt handback;
+  - #81 §7.3/§8 yêu cầu hai người.
+- **F2 (trung bình), liveness:**
+  - xung đột phiên trùng operation (lost-ACK) được Main trả `RETRY/RETRYABLE_CONFLICT`, không phải `QUARANTINED`;
+  - `resolve` chỉ nhận `QUARANTINED`, còn handback cần `RETRY` = 0;
+  - kết quả: trạm **kẹt Emergency**, chỉ gỡ được bằng sửa dữ liệu tay;
+  - đề xuất: sau N lần thử, hoặc ngay khi là conflict nghiệp vụ, chuyển sang QUARANTINED.
+  - **An toàn dữ liệu vẫn đạt** (không đếm đôi).
+- **F3 (thấp, độ lệch):**
+  - không có cờ `UNKNOWN_PRIOR_OUTCOME` theo cửa sổ thời gian hay do người vận hành khai báo;
+  - ADR-002 dựa vào `MAIN_SESSION_STATE_UNKNOWN` (snapshot) và guard chồng lấn của Main. Guard này **chỉ cùng operation**, vì nhiều operation song song là hợp lệ từ 0054.
+- **F4 (thấp):** EFBIG được xếp `STORAGE_ERROR` thay vì `DISK_FULL_READONLY`. Vẫn fail-closed. ENOSPC thật cần bench (§5).
+- **F5 (thông tin):**
+  - Emergency dựa trên probe của chính node (cộng PIN, vai trò), không có xác nhận "đường thứ hai" như #81 §4.1;
+  - override khi Main còn sống chỉ cho admin, và luôn provisional.
+- **F6:** snapshot legacy ẩn danh trên API compat (§3). Cờ production **CHƯA XÁC MINH**.
+- **Ngoài phạm vi QA:** test migration của #73 fail trên Dell `269ce8b` (run 47104169848); Dell đã sửa ở `446b2c9`.
+
+### 9.4 Ánh xạ kịch bản trừu tượng phía Main (#81) sang ADR-002
+ADR-002 **không có bước staging/apply thủ công**: `CONFIRMED_LOCAL` có grant hợp lệ được import và **áp dụng ngay** qua `OfflineSyncRepository`; phần còn lại vào quarantine.
+
+| Kịch bản #81 | Được kiểm bởi |
+| --- | --- |
+| M02 | test confirmed path |
+| M03 | reconcile `max_seq/count/last_row_hash` trước handback, trong cùng test |
+| M04 | partition + fenced |
+| M05 | lost-ACK |
+| M07 | QC (chặn ngay tại laptop) |
+| M08 | timestamp gốc |
+| M10 | handback có duyệt + F1 |
+| M06 | một activation/trạm phía laptop (unique index), cộng grant theo trạm của Dell (`test_standby_pg.py`) |
+| M09 | apply thủ công **N/A**, thay bằng import idempotent |
+
+Việc chọn áp dụng ngay `CONFIRMED_LOCAL` (thay cho "duyệt trước khi áp" của #81) là **quyết định của owner/admin**, cần ghi nhận khi duyệt ADR-002.
+
+## 10. Còn pending
+- **Bench phần cứng/VM DEV:** E-11 (rút điện), ENOSPC thật, camera/USB HID trên trình duyệt kiosk. Chưa chạy, vì không có thiết bị DEV trong lane này.
+- **Không** nghiệm thu vật lý; không chạm laptop xưởng hay production.
