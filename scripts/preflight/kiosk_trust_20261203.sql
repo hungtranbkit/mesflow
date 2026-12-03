@@ -43,4 +43,19 @@ SELECT lower(actor_username) AS username, count(*) AS failures_last_15min
 SELECT indexname FROM pg_indexes WHERE indexname='ix_audit_logs_login_failed_actor';
 SELECT count(*) AS invalid_indexes FROM pg_index WHERE NOT indisvalid;
 
+\echo '8. QR length census for ESP firmware buffers (lengths only, never payloads)'
+\echo '   raw = UTF-8 bytes; encoded = URL percent-encoded length (unreserved A-Za-z0-9-._~ = 1, every other byte = 3)'
+\echo '   firmware lookup buffer: 85 -> any row at or over 85 is a P1 for the firmware lane'
+WITH q AS (
+  SELECT 'operations' AS source, qr FROM operations
+  UNION ALL SELECT 'employees', qr FROM employees),
+m AS (
+  SELECT source, octet_length(qr) AS raw_bytes,
+         octet_length(qr) + 2*(octet_length(qr) - length(regexp_replace(qr,'[^A-Za-z0-9._~-]','','g'))) AS encoded_len
+    FROM q)
+SELECT source, count(*) AS n, max(raw_bytes) AS max_raw_bytes, max(encoded_len) AS max_encoded_len,
+       count(*) FILTER (WHERE raw_bytes >= 85) AS raw_ge_85,
+       count(*) FILTER (WHERE encoded_len >= 85) AS encoded_ge_85
+  FROM m GROUP BY source ORDER BY source;
+
 ROLLBACK;
