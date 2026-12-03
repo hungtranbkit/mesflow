@@ -184,8 +184,11 @@ def test_rename_disable_reenable_keep_identity_number(db, api, number_devices, n
         assert response.status_code == 200, response.text
         assert response.json()['item']['display_number'] == before['display_number']
     after = _row(db, device)
-    for key in ('id', 'device_uuid', 'station_id', 'token_hash', 'display_number'):
+    for key in ('id', 'device_uuid', 'station_id', 'display_number'):
         assert after[key] == before[key]
+    # B8 (2026-12-03): leaving ACTIVE revokes the credential durably, so the
+    # status round-trip must NOT bring the old token back.
+    assert before['token_hash'] and after['token_hash'] == ''
     assert _sequence(db) == allocated
 
 
