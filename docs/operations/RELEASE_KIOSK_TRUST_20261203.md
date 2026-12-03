@@ -18,7 +18,7 @@ Stacked PRs (#74 on #70, #76 on #74) are updated by merging their base after it 
 
 ## Build and promote
 
-One release build of the merged `main` commit (`scripts/build-release.sh`, new version number), promoted by digest through LOCAL -> PRODUCTION TEST -> PRODUCTION. Production requires explicit human approval. No rebuilds.
+One release build of the merged `main` commit at version `71.0.0.399` (`scripts/build-release.sh`). `71.0.0.398` is the version currently live, so it must never be rebuilt from this source., promoted by digest through LOCAL -> PRODUCTION TEST -> PRODUCTION. Production requires explicit human approval. No rebuilds.
 
 ## Production preflight (read-only, before approval)
 
@@ -58,6 +58,8 @@ One release build of the merged `main` commit (`scripts/build-release.sh`, new v
    - **Origin/Host check:** do ONE same-origin admin write through the public URL, e.g. rename a kiosk to its current name. A 403 `CROSS_SITE_REQUEST_REFUSED` means the edge rewrites Host. In that case set `MESFLOW_TRUSTED_ADMIN_ORIGINS` to the public host, or roll back.
    - **Telemetry:** after the first kiosk heartbeat, `kiosk_token_observations` has a `/api/station/heartbeat` row for it.
 
+- **The deploy does not rotate the leaked kiosk credential.** An identity that is ACTIVE when deployed stays ACTIVE with its token. Rotate it with the new UI after the deploy: "Thu hồi & đăng ký lại", then approve the code shown on the device. The device then claims a new token. Confirm the old token gets 403 and the new one gets 200 on the offline-snapshot route. Owner action only; the device details are in the private report.
+
 ## Rollback
 
 Per `docs/operations/ROLLBACK.md`, downgrade the schema with the CURRENT image before swapping images:
@@ -66,7 +68,7 @@ Per `docs/operations/ROLLBACK.md`, downgrade the schema with the CURRENT image b
 alembic downgrade 0059_operation_legacy_qr_ascii_alias_index   # 0062 drops table+column, 0061 no-op, 0060 drops the index
 ```
 
-Then deploy the previous image digest.
+Then deploy the previous image: the currently live `71.0.0.398`, source `fa8f547`, kept by digest on the target. Use no other version.
 
 - Rollback does NOT restore cleared kiosk tokens. That is intentional, because those credentials were revoked.
 - After rollback the old code again allows tokenless legacy routes and status-flip revival. Treat any kiosk revoked in between as needing re-enrollment.
