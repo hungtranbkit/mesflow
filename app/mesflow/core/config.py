@@ -121,6 +121,19 @@ class Settings:
     # clients, never a browser that has logged in before (OWASP device
     # cookies). Days the cookie stays valid.
     login_device_cookie_days: int = int(os.environ.get("MESFLOW_LOGIN_DEVICE_COOKIE_DAYS", "180"))
+
+    # 2026-12-03 trust-boundary audit: the legacy ESP data/mutation routes
+    # (/api/kiosk/offline-snapshot, /api/station/events/sync,
+    # /api/kiosk/offline-sync, /api/kiosk/reconcile, /api/session/group/
+    # start|finish) identified the device by its public device_uuid alone.
+    # Anyone who knew a uuid (shown on the maintenance page, sent in every
+    # request, and identical on DEV and PRODUCTION for the same board) could
+    # read the active roster WITH badge QR values and post START/FINISH as
+    # that kiosk. Default OFF: an ACTIVE identity must present ITS OWN
+    # current X-Kiosk-Token there (the ESP firmware already sends it on every
+    # request). "1" is a temporary bridge for tokenless hardware only and
+    # logs a warning on every use.
+    allow_legacy_tokenless_kiosk: bool = _bool("MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK", "0")
     # Extra host[:port] values (comma-separated) accepted in the Origin header
     # of kiosk credential admin routes, for a proxy that rewrites Host. Empty
     # by default: the Origin host must equal the request Host.

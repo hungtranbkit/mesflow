@@ -393,6 +393,25 @@ def _legacy_kiosk_identity(body=None):
     row, _token = KioskRepository().bind_legacy(bind_body, request.remote_addr or '')
     return row
 
+def _require_device_token(identity):
+    """Data/mutation routes: the caller must hold THIS identity's current
+    kiosk token, not merely know its public device_uuid. A token issued to a
+    different kiosk (or by a different server) is rejected the same way."""
+    import hashlib,hmac,logging
+    from mesflow.core.config import settings
+    from mesflow.domain.errors import PermissionDeniedError
+    presented=str(request.headers.get('X-Kiosk-Token') or '').strip()
+    expected=str(identity.get('token_hash') or '')
+    if presented and expected and hmac.compare_digest(hashlib.sha256(presented.encode()).hexdigest(),expected):
+        return identity
+    if settings.allow_legacy_tokenless_kiosk and not presented:
+        logging.getLogger(__name__).warning(
+            'MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1: tokenless request for device_uuid=%s path=%s',
+            identity.get('device_uuid'),request.path)
+        return identity
+    raise PermissionDeniedError(
+        'KIOSK_TOKEN_REQUIRED: kiosk token không hợp lệ cho thiết bị này -- cần liên kết lại qua /kiosk-management.')
+
 def _require_same_origin_json(require_json=True):
     """CSRF guard for session-authenticated kiosk credential routes.
     Browsers mark every fetch with Sec-Fetch-Site; a request initiated by
@@ -531,7 +550,7 @@ def kiosk_reconcile():
     of that endpoint's idempotency guarantees still apply unchanged."""
     body=request.get_json(silent=True) or {}
     try:
-        identity=_legacy_kiosk_identity(body)
+        identity=_require_device_token(_legacy_kiosk_identity(body))
         device=str(identity['device_uuid'])
         result=OfflineSyncRepository().reconcile(
             device,
@@ -548,7 +567,7 @@ def kiosk_reconcile():
 def legacy_station_events_sync():
     body=request.get_json(silent=True) or {}
     try:
-        identity=_legacy_kiosk_identity(body)
+        identity=_require_device_token(_legacy_kiosk_identity(body))
         device=str(identity['device_uuid'])
         items=body.get('events') or []
         if not isinstance(items,list) or len(items)>25: raise ValueError('events must be an array with at most 25 items')
@@ -567,7 +586,7 @@ def legacy_station_events_sync():
 def kiosk_offline_snapshot():
     try:
         body={'device_id':request.headers.get('X-Device-ID','')}
-        identity=_legacy_kiosk_identity(body)
+        identity=_require_device_token(_legacy_kiosk_identity(body))
         station=fetch_one("SELECT code FROM stations WHERE id=%s",(identity.get('station_id'),)) if identity.get('station_id') else None
         return jsonify(ok=True,**OfflineSyncRepository().snapshot(str(identity['device_uuid']),str((station or {}).get('code') or '')))
     except Exception as exc:return err(exc)
@@ -758,7 +777,7 @@ def legacy_group_start():
                 'Một nhân viên chỉ có thể có một phiên làm việc đang mở -- không thể Start nhiều Operation cùng lúc cho một nhân viên. '
                 'Hãy Start từng Operation một lượt.'
             )
-        identity=_legacy_kiosk_identity(body)
+        identity=_require_device_token(_legacy_kiosk_identity(body))
         device=str(identity['device_uuid'])
         emp=KioskRepositoryLookup.employee(str(body.get('worker_qr') or ''),str(body.get('worker_qr') or '').split('|')[-1])
         if not emp: raise NotFoundError('employee not found')
@@ -777,7 +796,7 @@ def legacy_group_start():
 def legacy_group_finish():
     body=request.get_json(silent=True) or {}
     try:
-        identity=_legacy_kiosk_identity(body)
+        identity=_require_device_token(_legacy_kiosk_identity(body))
         device=str(identity['device_uuid'])
         station=KioskRepositoryLookup.station(str(body.get('station_id') or request.headers.get('X-Station-ID') or ''))
         results=list(body.get('results') or [])
