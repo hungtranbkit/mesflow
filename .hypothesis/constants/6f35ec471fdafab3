@@ -1,4 +1,0 @@
-# file: /w/app/mesflow/services/dev_snapshot_preflight.py
-# hypothesis_version: 6.140.2
-
-['DEV_LOGIN_ACCOUNT', 'INSTANCE_ID_MISSING', 'NO_EMPLOYEES', 'OPID_LOOKUP_MISMATCH', 'VERIFIED', 'action', 'activation', 'active_usernames', 'active_users', 'admin', 'area', 'code', 'disabled-dev-account', 'employee_qr', 'employees', 'error', 'expected', 'failures', 'id', 'identity', 'instance_id', 'instance_state', 'login', 'non_ascii', 'ok', 'operation_qr', 'operations', 'password_hash', 'qr', 'resolved_id', 'role', 'stage', 'staging', 'state', 'synthetic_employees', 'username', 'warnings']

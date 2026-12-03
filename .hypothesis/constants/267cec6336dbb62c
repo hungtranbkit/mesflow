@@ -1,4 +1,0 @@
-# file: /w/app/mesflow/services/kiosk_provisioner.py
-# hypothesis_version: 6.140.2
-
-[',', '[0-9a-f]{64}', 'utf-8']
