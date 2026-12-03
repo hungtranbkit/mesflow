@@ -16,6 +16,7 @@ Ngày 2026-12-03. **Chỉ tài liệu:** không có thay đổi code, deploy, fl
 | 5 | [05-operations.md](05-operations.md) | Backup/restore, RTO/RPO theo mô hình lỗi, disk-full, observability, local auth, release độc lập, threat model, runbook |
 | 6 | [06-fault-injection.md](06-fault-injection.md) | Kế hoạch fault injection trên DEV |
 | 7 | [07-backlog.md](07-backlog.md) | Backlog P0/P1: phụ thuộc, ước lượng, tiêu chí nghiệm thu |
+| 8 | [08-laptop-edge-first.md](08-laptop-edge-first.md) | **Bổ sung:** edge-first trên laptop Web Kiosk hiện hữu: hiện trạng đã xác minh, audit stack standby, systemd/Windows Service, loopback/LAN HTTPS, fencing per station, pin/ngủ/cập nhật, backup/RPO, migration, ma trận DEV, backlog |
 
 ## Nhãn trạng thái dùng xuyên suốt
 - **ĐÃ CÓ:** có trong code `main`, kèm commit/path/line.
