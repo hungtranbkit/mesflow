@@ -135,10 +135,8 @@ def test_unsupported_compose_shapes_are_refused_with_a_reason(env, body, why):
 
 
 def test_runbook_activates_through_the_gated_script():
-    runbook = ROOT / 'docs' / 'dev-snapshot-refresh.md'
-    if not runbook.exists():
-        pytest.skip('docs/ is not copied into the test image')
-    doc = runbook.read_text(encoding='utf-8')
+    # No skip: Dockerfile.test copies docs/, so CI must see the runbook.
+    doc = (ROOT / 'docs' / 'dev-snapshot-refresh.md').read_text(encoding='utf-8')
     assert 'activate-dev-snapshot.sh' in doc
     assert 'Do not edit `DATABASE_URL` by hand' in doc
 
@@ -155,7 +153,27 @@ ALLOWED = {('scripts/dev-snapshot/sanitize-dev-snapshot.sql', 'synthetic employe
 SKIP_DIRS = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', 'runtime', 'data', 'logs',
              'test-results', 'playwright-report', '.worktrees', '.hypothesis', 'tests'}
 CODE_SUFFIXES = ('.sql', '.psql', '.sh', '.bash', '.py', '.yml', '.yaml', '.ps1', '.txt', '.env.example')
-FENCE = re.compile(r'^```[^\n]*\n(.*?)^```', re.M | re.S)
+FENCE_OPEN = re.compile(r'^ {0,3}(`{3,}|~{3,})')
+
+
+def _markdown_code(text):
+    """Text of every code block: ``` and ~~~ fences (closed by the same marker,
+    at least as long, or by end of file) and 4-space/tab indented blocks."""
+    out, fence = [], None
+    for line in text.splitlines():
+        if fence:
+            stripped = line.strip()
+            if stripped and set(stripped) == {fence[0]} and len(stripped) >= len(fence):
+                fence = None
+            else:
+                out.append(line)
+            continue
+        m = FENCE_OPEN.match(line)
+        if m:
+            fence = m.group(1)
+        elif line.startswith(('    ', '\t')):
+            out.append(line.strip())
+    return '\n'.join(out)
 
 
 def _strip_docstrings(text):
@@ -187,7 +205,7 @@ def _scannable(path, name):
     except (OSError, UnicodeDecodeError):
         return None
     if name.endswith('.md'):
-        return _code('\n'.join(FENCE.findall(text)))
+        return _code(_markdown_code(text))
     if name.endswith('.py'):
         return _code(_strip_docstrings(text))
     if name.endswith(CODE_SUFFIXES) or (name.startswith(('scripts/', 'bin/')) and '.' not in Path(name).name):
@@ -237,3 +255,36 @@ def test_scan_reads_markdown_fences_and_executable_python_but_not_prose(tmp_path
     assert ADHOC[0][0].search(_scannable(py, 'app/z.py'))
     py.write_text('"""Defect: qr=\'DEV-WORKER-\'||id."""\nX = 1\n')
     assert not ADHOC[0][0].search(_scannable(py, 'app/z.py'))
+
+
+@pytest.mark.parametrize('block', [
+    "```bash\nUPDATE employees SET qr='DEV-WORKER-'||id;\n```\n",
+    "~~~sql\nUPDATE employees SET qr='DEV-WORKER-'||id;\n~~~\n",
+    "````\n```\nUPDATE employees SET qr='DEV-WORKER-'||id;\n````\n",
+    "Run:\n\n    UPDATE employees SET qr='DEV-WORKER-'||id;\n",
+    "Run:\n\n\tUPDATE users SET username='dev-admin';\n",
+    "  ```\nUPDATE employees SET qr='DEV-WORKER-'||id;\n",  # unclosed fence runs to EOF
+    "1. step\n   ~~~\n   UPDATE employees SET qr='DEV-WORKER-'||id;\n   ~~~\n",
+])
+def test_markdown_code_blocks_of_every_form_are_scanned(tmp_path, block):
+    md = tmp_path / 'r.md'
+    md.write_text('# Runbook\n\n' + block)
+    text = _scannable(md, 'docs/r.md')
+    assert any(rx.search(text) for rx, _ in ADHOC), text
+
+
+def test_markdown_prose_and_inline_code_stay_unscanned(tmp_path):
+    md = tmp_path / 'p.md'
+    md.write_text("The bad value was `qr='DEV-WORKER-'||id` and admin became `username='dev-admin'`.\n"
+                  "~~ strikethrough ~~ and a `` `code` `` span.\n")
+    assert _scannable(md, 'docs/p.md').strip() == ''
+
+
+def test_ci_image_carries_the_markdown_the_scan_reads():
+    # Without these COPY lines the Markdown scan and runbook test pass vacuously in CI.
+    dockerfile = (ROOT / 'Dockerfile.test').read_text(encoding='utf-8')
+    assert re.search(r'^COPY docs \./docs$', dockerfile, re.M)
+    assert re.search(r'^COPY \*\.md \./$', dockerfile, re.M)
+    scanned = {p.relative_to(ROOT).as_posix() for p in _sources()
+               if p.suffix == '.md' and _scannable(p, p.relative_to(ROOT).as_posix()) is not None}
+    assert {'docs/dev-snapshot-refresh.md', 'PROJECT_CONTEXT.md'} <= scanned
