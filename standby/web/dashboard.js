@@ -22,10 +22,14 @@
       ['Nhân viên / công đoạn', s.snapshot.employees + ' / ' + s.snapshot.operations], ['Trạm được cấp quyền', s.snapshot.stations_granted.join(', ') || '—'],
       ['Lỗi tải gần nhất', s.last_snapshot_error || '—'],
     ] : [['Snapshot', 'Chưa có dữ liệu đã ký', 'st-REJECTED']]);
-    fill('stations', s.stations.length ? s.stations.map(x => [x.station_code, x.mode + ' · ' + (x.ownership === 'VERIFIED' ? 'quyền trạm epoch ' + x.epoch : 'CHƯA xác minh quyền trạm') + ' · ' + x.activated_by, x.mode === 'EMERGENCY' ? 'st-REJECTED' : 'st-PROVISIONAL']) : [['Tất cả trạm', 'Chế độ thường (ghi trực tiếp Main)', 'st-CONFIRMED_LOCAL']]);
+    fill('stations', s.stations.length ? s.stations.map(x => [x.station_code, x.mode + ' · ' + (x.ownership === 'VERIFIED' ? 'quyền trạm epoch ' + x.epoch : 'CHƯA xác minh quyền trạm') + ' · ' + x.activated_by, x.mode === 'EMERGENCY' ? 'st-REJECTED' : 'st-PROVISIONAL'].map((v, i) => i === 1 ? v + (x.mode === 'FROZEN' ? ' · mốc seq ' + x.hwm_seq : '') + (x.open_sessions ? ' · ' + x.open_sessions + ' phiên mở' : '') : v)) : [['Tất cả trạm', 'Chế độ thường (ghi trực tiếp Main)', 'st-CONFIRMED_LOCAL']]);
     const ss = j.by_sync_state || {};
-    fill('sync', [['Chờ gửi', String((ss.PENDING || 0) + (ss.RETRY || 0))], ['Main đã áp', String(ss.APPLIED || 0)], ['Main cách ly (chờ duyệt)', String(ss.QUARANTINED || 0)],
-      ['Đã ghi nhận (từ chối tại chỗ)', String(ss.RECORDED || 0)], ['Sao lưu gần nhất', s.last_backup && s.last_backup.path ? s.last_backup.events + ' sự kiện · ' + s.last_backup.sha256.slice(0, 12) + '…' : '—']]);
+    // Honest labels: only APPLIED is official on Main; staged events are still temporary.
+    fill('sync', [['Chỉ trên máy (chưa gửi / sẽ gửi lại)', String((ss.PENDING || 0) + (ss.RETRY || 0))],
+      ['Đã gửi Main – chờ duyệt (CHƯA chính thức)', String(ss.STAGED || 0), 'st-PROVISIONAL'],
+      ['Đã gửi Main – cần người xem xét (CHƯA chính thức)', String(ss.QUARANTINED || 0), 'st-PROVISIONAL'],
+      ['Đã áp dụng CHÍNH THỨC trên Main', String(ss.APPLIED || 0), 'st-CONFIRMED_LOCAL'], ['Main đã huỷ (có lý do)', String(ss.DISCARDED || 0)],
+      ['Từ chối tại máy (chỉ lưu vết)', String(ss.RECORDED || 0)], ['Sao lưu gần nhất', s.last_backup && s.last_backup.path ? s.last_backup.events + ' sự kiện · ' + s.last_backup.sha256.slice(0, 12) + '…' : '—']]);
     $('updated').textContent = 'Cập nhật ' + new Date().toLocaleTimeString('vi-VN');
   }
   tick(); setInterval(tick, 5000);

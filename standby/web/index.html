@@ -37,12 +37,14 @@
   </section>
 
   <section id="emergencyView" hidden>
-    <div class="banner">CHẾ ĐỘ KHẨN CẤP — giao dịch được ghi tại máy này và đối soát với Main sau khi Main phục hồi.</div>
+    <div class="banner">CHẾ ĐỘ KHẨN CẤP: dữ liệu TẠM, chờ duyệt. Giao dịch chỉ được lưu tại máy này; nó chỉ thành sản lượng chính thức khi người thứ hai duyệt trên Main.</div>
+    <div id="drainBanner" class="banner drain" hidden>ĐANG DỪNG NHẬN VIỆC MỚI: chỉ kết thúc các phiên đang mở. Trạm tự đóng băng khi hết phiên mở.</div>
     <div class="grid">
       <div class="card scan">
         <h2 id="stepTitle">1. Quét thẻ nhân viên</h2>
         <form id="scanForm" autocomplete="off">
           <input id="scanInput" placeholder="Quét bằng máy quét USB, camera, hoặc gõ tay rồi Enter" autofocus>
+          <label class="check"><input id="priorUnknown" type="checkbox"> Lần quét trước khi khẩn cấp chưa rõ kết quả (Main sẽ kiểm tra trùng)</label>
           <div class="row">
             <button type="button" id="cameraBtn">Camera</button>
             <button type="button" id="resetBtn">Làm lại</button>
@@ -69,22 +71,52 @@
         <h2>Kết quả gần đây</h2>
         <ul id="results" class="list"></ul>
         <p id="outboxInfo" class="meta"></p>
+        <ul id="syncInfo" class="list"></ul>
       </div>
     </div>
     <details class="card">
-      <summary>Main đã phục hồi: đồng bộ, đối soát, bàn giao</summary>
+      <summary>Dừng nhận việc mới (tổ trưởng / quản lý / admin)</summary>
+      <p>Bước 1 trước khi bàn giao về Main: không nhận BẮT ĐẦU mới, chỉ kết thúc phiên đang mở. Khi hết phiên mở, trạm tự <b>đóng băng</b> (mốc seq cuối được chốt).</p>
+      <form id="drainForm" autocomplete="off" data-op="emergency/drain">
+        <label>Tài khoản <input name="username" required></label>
+        <label>Mã PIN standby <input name="pin" type="password" required minlength="8"></label>
+        <label>Lý do <input name="reason" required minlength="5" placeholder="VD: Main đã phục hồi lúc 10:20"></label>
+        <button type="submit">Dừng nhận việc mới</button>
+      </form>
+      <form id="freezeForm" autocomplete="off" data-op="emergency/freeze" hidden>
+        <p class="warn">Còn phiên không thể kết thúc tại đây? Đóng băng ngay: các phiên đó được chuyển sang Main (áp START rồi kết thúc trên Main).</p>
+        <label>Tài khoản <input name="username" required></label>
+        <label>Mã PIN standby <input name="pin" type="password" required minlength="8"></label>
+        <label>Lý do <input name="reason" required minlength="5"></label>
+        <button type="submit" class="danger">Đóng băng ngay</button>
+      </form>
+    </details>
+    <details class="card">
+      <summary>Main đã phục hồi: gửi lên staging của Main</summary>
+      <p>Gửi lên Main chỉ đưa vào <b>staging</b> (chưa chính thức). Người thứ hai duyệt trên Main.</p>
       <div class="row">
-        <button type="button" data-op="sync/upload">1. Đồng bộ lên Main</button>
-        <button type="button" data-op="sync/reconcile">2. Đối soát</button>
-        <button type="button" data-op="handback/request">3. Yêu cầu bàn giao</button>
-        <button type="button" data-op="handback/poll">4. Kiểm tra duyệt</button>
+        <button type="button" data-op="sync/upload">Gửi lên staging Main</button>
+        <button type="button" data-op="sync/ledger">Xem Main đã duyệt gì</button>
         <button type="button" data-op="backup">Sao lưu</button>
       </div>
       <pre id="opOut" class="out"></pre>
     </details>
   </section>
+  <section id="frozenView" hidden>
+    <div class="notice"><h1>Trạm đã đóng băng</h1>
+      <p id="frozenInfo"></p>
+      <p>Không nhận giao dịch nào nữa. Gửi hết lên Main, chờ người thứ hai duyệt từng sự kiện, rồi yêu cầu bàn giao. Máy <b>không</b> tự quay về chế độ thường.</p>
+      <ul id="frozenSync" class="list"></ul>
+      <div class="row">
+        <button type="button" data-op="sync/upload">1. Gửi lên staging Main</button>
+        <button type="button" data-op="sync/reconcile">2. Đối soát tới mốc đóng băng</button>
+        <button type="button" data-op="handback/request">3. Yêu cầu bàn giao</button>
+        <button type="button" data-op="handback/poll">4. Kiểm tra duyệt</button>
+      </div>
+      <pre class="out" id="frozenOut"></pre></div>
+  </section>
   <section id="handbackView" hidden>
-    <div class="notice"><h1>Đang chờ Main duyệt bàn giao</h1><p>Không nhận giao dịch mới tại máy này. Quản trị viên duyệt trên Main; máy không tự quay lại.</p>
+    <div class="notice"><h1>Đang chờ Main duyệt bàn giao</h1><p>Không nhận giao dịch mới tại máy này. Một người khác người đã bật khẩn cấp duyệt trên Main; máy không tự quay lại.</p>
       <button type="button" data-op="handback/poll">Kiểm tra duyệt</button><pre class="out" id="hbOut"></pre></div>
   </section>
   <p id="toast" class="toast" role="status" aria-live="polite"></p>

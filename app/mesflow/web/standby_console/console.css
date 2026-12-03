@@ -1,0 +1,11 @@
+body{font:14px/1.4 system-ui,sans-serif;margin:16px;color:#1d2330;background:#f6f7f9}
+h1{font-size:20px;margin:0 0 6px}h2{font-size:16px;margin:18px 0 6px}h3{font-size:15px}
+section{background:#fff;border:1px solid #d9dde5;border-radius:6px;padding:10px 12px;margin-bottom:12px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{border-bottom:1px solid #e6e8ee;padding:4px 6px;text-align:left;vertical-align:top}
+th{background:#eef1f6}
+.warn{background:#fff4d6;border:1px solid #e9c46a;padding:6px 8px;border-radius:4px}
+#msg{min-height:1.4em;font-weight:600}#msg.err{color:#a4161a}#msg.ok{color:#1b6e3a}
+.flag{color:#a4161a}.hard{color:#fff;background:#a4161a;padding:0 4px;border-radius:3px}
+button{padding:4px 10px;margin:2px}code{word-break:break-all}
+.actions{margin-top:8px}
+#audit td:first-child{white-space:nowrap}

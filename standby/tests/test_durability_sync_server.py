@@ -111,8 +111,9 @@ def test_upload_lost_ack_resend_is_identical_and_states_recorded(active, main):
         seen.append(json.dumps(body, sort_keys=True))
         if len(seen) == 1:
             raise OSError('timed out')                        # Main committed but the reply was lost
-        return 200, {'results': [{'event_id': e['event_id'],
-                                  'state': 'APPLIED' if e['local_status'] == 'CONFIRMED_LOCAL' else 'QUARANTINED'}
+        # Main STAGES everything; nothing is applied at import.
+        return 200, {'results': [{'event_id': e['event_id'], 'seq': e['seq'], 'state': 'STAGED',
+                                  'review': [] if e['local_status'] == 'CONFIRMED_LOCAL' else ['PROVISIONAL:x']}
                                  for e in body['events']]}
     main.import_handler = handler
     assert active.upload_once()['error'] == 'NO_RESPONSE'
@@ -120,38 +121,110 @@ def test_upload_lost_ack_resend_is_identical_and_states_recorded(active, main):
     active.upload_once()
     assert seen[0] == seen[1]                                  # byte-identical resend, same event_ids
     states = {r['event_id']: r['sync_state'] for r in active.journal.q('SELECT event_id,sync_state FROM events')}
-    assert states == {a['event_id']: 'APPLIED', p['event_id']: 'QUARANTINED'}
+    assert states == {a['event_id']: 'STAGED', p['event_id']: 'QUARANTINED'}   # staged is NOT applied
     item = json.loads(seen[0])['events'][0]
     assert item['epoch'] == 3 and item['activation']['ownership'] == 'VERIFIED' and 'WF|' not in seen[0]
+    # A second person applies `a` on Main; the node only learns it from Main's ledger.
+    ledger = [{'event_id': a['event_id'], 'seq': a['seq'], 'state': 'APPLIED', 'review_reasons': []},
+              {'event_id': p['event_id'], 'seq': p['seq'], 'state': 'STAGED', 'review_reasons': ['PROVISIONAL:x']}]
+    main.routes = {'/api/standby/v1/ledger': lambda m, path, b: (200, {'items': [] if 'after_seq=0' not in path else ledger})}
+    assert active.refresh_sync_states() == {'ok': True, 'changed': 1}
+    status = active.status()
+    assert status['sync']['APPLIED']['count'] == 1 and 'CHƯA' in status['sync']['QUARANTINED']['label']
+    assert 'chính thức' in status['sync']['APPLIED']['label']
 
 
-def test_handback_needs_reconcile_and_a_valid_signed_receipt(active, main):
-    active.record_event(ev())
-    counts = active.journal.counts()
-    state = {'approved': False}
+def _frozen(active, main, hwm=None):
+    """Drain + freeze ST1 (no open session left) and serve a matching reconcile."""
+    out = active.drain(station_code='ST1', username='totruong', pin='12345678', reason='Main phục hồi 10:20')
+    assert out['status'] == 'FROZEN', out
+    act = active.journal.open_activation('ST1')
 
     def reconcile(method, path, body):
-        return 200, {'max_seq': counts['max_seq'], 'count': counts['count'], 'missing_seqs': [],
-                     'last_row_hash': active.journal.digest()}
+        assert f"upto={act['hwm_seq']}" in path
+        return 200, {'max_seq': act['hwm_seq'], 'count': act['hwm_seq'], 'missing_seqs': [],
+                     'last_row_hash': act['hwm_hash']}
+    main.routes['/api/standby/v1/reconcile'] = reconcile
+    main.routes.setdefault('/api/standby/v1/ledger', lambda m, p, b: (200, {'items': []}))
+    return act
+
+
+def test_drain_blocks_new_start_finish_freezes_and_hwm_is_fixed(active, main):
+    a = active.record_event(ev())
+    with pytest.raises(StandbyError) as e:
+        active.request_handback('ST1', 'admin')                # not frozen yet
+    assert e.value.code == 'NOT_FROZEN'
+    with pytest.raises(StandbyError) as e:
+        active.drain(station_code='ST1', username='totruong', pin='wrong-pin', reason='Main phục hồi')
+    assert e.value.code == 'PIN_INVALID'
+    out = active.drain(station_code='ST1', username='totruong', pin='12345678', reason='Main phục hồi 10:20')
+    assert out['status'] == 'DRAINING' and out['open_sessions'] == [a['session_key']]
+    assert active.mode('ST1') == 'DRAINING'
+    for _ in range(3):                                         # Main healthy again changes nothing
+        main.ready = True
+        active.probe_main()
+    with pytest.raises(StandbyError) as e:
+        active.record_event(ev(emp='WF|EMP|E002'))
+    assert e.value.code == 'DRAINING_NO_NEW_START'
+    f = active.record_event(ev('FINISH', local_session_key=a['session_key'], good_qty=3, defect_qty=0, rework_qty=0))
+    assert f['status'] == 'CONFIRMED_LOCAL'
+    act = active.journal.open_activation('ST1')
+    assert act['status'] == 'FROZEN' and act['hwm_seq'] == f['seq']          # frozen in the FINISH's transaction
+    assert act['hwm_hash'] == active.journal.row_hash_at(f['seq'])
+    with pytest.raises(StandbyError) as e:                     # frozen: nothing more, not even a FINISH
+        active.record_event(ev('FINISH', local_session_key=a['session_key'], good_qty=1, defect_qty=0, rework_qty=0))
+    assert e.value.code == 'STANDBY_NOT_ACTIVE'
+    assert active.record_event(ev('FINISH', event_id=f['event_id'], local_session_key=a['session_key'], good_qty=3,
+                                  defect_qty=0, rework_qty=0, client_time='2026-12-03T08:05:00Z'))['duplicate'] is True
+    audit = [r['action'] for r in active.journal.q('SELECT action FROM audit ORDER BY id')]
+    assert 'ACTIVATION_DRAINING' in audit and 'ACTIVATION_FROZEN' in audit
+
+
+def test_force_freeze_carries_open_sessions_over(active, main):
+    a = active.record_event(ev())
+    with pytest.raises(StandbyError) as e:
+        active.freeze(station_code='ST1', username='totruong', pin='12345678', reason='Ca kết thúc')
+    assert e.value.code == 'NOT_DRAINING'
+    active.drain(station_code='ST1', username='totruong', pin='12345678', reason='Main phục hồi 10:20')
+    out = active.freeze(station_code='ST1', username='totruong', pin='12345678', reason='NV đã về, kết thúc trên Main')
+    assert out['status'] == 'FROZEN' and out['carried_over'] == [a['session_key']] and out['hwm_seq'] == a['seq']
+    assert active.status()['stations'][0]['carried_over'] == [a['session_key']]
+
+
+def test_handback_needs_freeze_reconcile_and_a_valid_signed_receipt(active, main):
+    active.record_event(ev('FINISH', local_session_key='MAIN:900', good_qty=1, defect_qty=0, rework_qty=0))
+    act = _frozen(active, main)
+    state = {'approved': False, 'rejected': False}
+    posted = []
 
     def handback(method, path, body):
         if method == 'POST':
-            return 201, {'handback_id': 'hb-1', 'state': 'PENDING'}
+            posted.append(body)
+            return 201, {'handback_id': 'hb-%d' % len(posted), 'state': 'PENDING'}
+        if state['rejected']:
+            return 200, {'state': 'REJECTED', 'note': 'còn 1 sự kiện cần xem'}
         if not state['approved']:
             return 200, {'state': 'PENDING'}
         receipt = signing.sign_document(SEED, 'k1', {
-            'schema': 'mesflow.standby_handback_receipt/1', 'handback_id': 'hb-1', 'node_id': NODE,
-            'station_code': 'ST1', 'approved_by': 'admin', 'last_row_hash': active.journal.digest()})
+            'schema': 'mesflow.standby_handback_receipt/1', 'handback_id': 'hb-%d' % len(posted), 'node_id': NODE,
+            'station_code': 'ST1', 'approved_by': 'quanly', 'max_seq': act['hwm_seq'], 'last_row_hash': act['hwm_hash']})
         if state.get('forge'):
             receipt['approved_by'] = 'mallory'
         return 200, {'state': 'APPROVED', 'receipt': receipt}
-    main.routes = {'/api/standby/v1/reconcile': reconcile, '/api/standby/v1/handback': handback}
+    main.routes['/api/standby/v1/handback'] = handback
     active.request_handback('ST1', 'totruong')
+    assert posted[0]['frozen'] is True and posted[0]['max_seq'] == act['hwm_seq']
+    assert posted[0]['last_row_hash'] == act['hwm_hash'] and posted[0]['activated_by'] == 'totruong'
     assert active.mode('ST1') == 'HANDBACK_REQUESTED'
     with pytest.raises(StandbyError) as e:                      # no writes once handback is requested
         active.record_event(ev(emp='WF|EMP|E002'))
     assert e.value.code == 'STANDBY_NOT_ACTIVE'
     assert active.poll_handback('ST1') == {'state': 'PENDING'}   # no automatic failback
+    state['rejected'] = True
+    assert active.poll_handback('ST1')['mode'] == 'FROZEN'      # rejected: back to FROZEN, never NORMAL
+    assert active.mode('ST1') == 'FROZEN'
+    state['rejected'] = False
+    active.request_handback('ST1', 'totruong')
     state.update(approved=True, forge=True)
     assert active.poll_handback('ST1') == {'state': 'RECEIPT_INVALID'}
     state['forge'] = False
@@ -161,10 +234,43 @@ def test_handback_needs_reconcile_and_a_valid_signed_receipt(active, main):
 
 def test_handback_refused_when_main_is_missing_events(active, main):
     active.record_event(ev())
-    main.routes = {'/api/standby/v1/reconcile': lambda m, p, b: (200, {'max_seq': 0, 'count': 0, 'missing_seqs': [1]})}
+    active.drain(station_code='ST1', username='totruong', pin='12345678', reason='Main phục hồi 10:20')
+    active.freeze(station_code='ST1', username='totruong', pin='12345678', reason='NV đã về ca')
+    main.routes = {'/api/standby/v1/reconcile': lambda m, p, b: (200, {'max_seq': 0, 'count': 0, 'missing_seqs': [1]}),
+                   '/api/standby/v1/ledger': lambda m, p, b: (200, {'items': []})}
     with pytest.raises(StandbyError) as e:
         active.request_handback('ST1', 'totruong')
     assert e.value.code == 'RECONCILE_MISMATCH'
+
+
+def test_write_failure_eacces_vs_efbig_classification(active):
+    """F4: EFBIG/ENOSPC/quota surface as SQLITE_IOERR_WRITE, not SQLITE_FULL: still DISK_FULL_READONLY."""
+    def boom(code, text):
+        def fn(c):
+            exc = sqlite3.OperationalError(text)
+            exc.sqlite_errorcode = code
+            raise exc
+        return fn
+    with pytest.raises(JournalReadOnly):
+        active.journal._write(boom(778, 'disk I/O error'))
+    assert active.journal.read_only_reason == 'DISK_FULL_READONLY'
+    active.journal.read_only_reason = ''
+    with pytest.raises(JournalReadOnly):
+        active.journal._write(boom(266, 'disk I/O error'))      # SQLITE_IOERR_READ: not a space problem
+    assert active.journal.read_only_reason == 'STORAGE_ERROR'
+
+
+def test_v1_journal_gets_drain_columns_without_losing_events(tmp_path, make_service):
+    s = make_service()
+    path = s.journal.path
+    s.journal.close()
+    db = sqlite3.connect(path)
+    db.execute('ALTER TABLE activations DROP COLUMN hwm_seq')   # simulate a schema v1 file
+    db.execute("UPDATE meta SET value='1' WHERE key='schema_version'")
+    db.commit(); db.close()
+    again = make_service()
+    assert again.journal.meta('schema_version') == '2'
+    assert 'hwm_seq' in {r['name'] for r in again.journal.q('PRAGMA table_info(activations)')}
 
 
 # -------------------------------------------------------------------- server

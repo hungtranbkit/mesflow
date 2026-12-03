@@ -12,6 +12,11 @@ Outcomes:
                        under a verified station grant. Main still re-validates
                        on import; "confirmed" never bypasses Main's own rules.
 
+Advisory flags (recorded with the event, never cleared, do NOT downgrade the
+status): UNKNOWN_PRIOR_OUTCOME -- a START within `unknown_prior_window_s` of
+activation, or one the operator marked "an earlier scan's result is unknown".
+Main checks such STARTs for a possible duplicate before anyone applies them.
+
 The standby never decides QC release or master data. When in doubt about
 safety it refuses; when in doubt about bookkeeping it marks PROVISIONAL.
 """
@@ -46,7 +51,7 @@ def _qty(value) -> int | None:
 
 
 def decide(event: dict, *, snapshot: Snapshot | None, activation: dict, open_local: dict[str, dict],
-           now: float, max_soft_age_s: int, max_hard_age_s: int) -> Decision:
+           now: float, max_soft_age_s: int, max_hard_age_s: int, unknown_prior_window_s: int = 900) -> Decision:
     """`open_local`: local_session_key -> START row still open on this station."""
     kind = str(event.get('event_type') or '').upper()
     provisional: list[str] = []
@@ -84,7 +89,11 @@ def decide(event: dict, *, snapshot: Snapshot | None, activation: dict, open_loc
             # session may have been finished after it (or with a lost ACK).
             provisional.append('MAIN_SESSION_STATE_UNKNOWN')
         status = 'PROVISIONAL' if provisional else 'CONFIRMED_LOCAL'
-        return Decision(status, provisional, employee_id=emp_id, operation_id=op_id,
+        flags = []
+        activated_at = activation.get('activated_at')
+        if event.get('prior_unknown') or (activated_at is not None and now - float(activated_at) < unknown_prior_window_s):
+            flags.append('UNKNOWN_PRIOR_OUTCOME')
+        return Decision(status, provisional + flags, employee_id=emp_id, operation_id=op_id,
                         session_key='LS:' + str(event['event_id']))
 
     if kind == 'FINISH':

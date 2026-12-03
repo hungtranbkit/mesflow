@@ -67,9 +67,16 @@ def test_migration_0064_is_additive_and_follows_0063():
     src = (ROOT / 'app/migrations/versions/0064_local_standby.py').read_text()
     assert 'down_revision = "0063_kiosk_device_details"' in src
     up = src.split('def downgrade')[0]
-    assert 'ALTER TABLE' not in up.upper() and 'UPDATE ' not in up.upper() and 'DELETE ' not in up.upper()
+    body = up.split('op.execute(')[1]                          # the SQL, not the docstring
+    assert 'ALTER TABLE' not in body.upper() and 'INSERT ' not in body.upper()
+    # UPDATE/DELETE appear only in the audit trigger definition (append-only guard), never as statements
+    assert not re.search(r';\s*(UPDATE|DELETE)\s', body, re.I)
     assert set(re.findall(r'CREATE TABLE IF NOT EXISTS (\w+)', up)) == {
-        'standby_nodes', 'standby_station_grants', 'standby_activators', 'standby_import_events', 'standby_handbacks'}
+        'standby_nodes', 'standby_station_grants', 'standby_activators', 'standby_import_events', 'standby_handbacks',
+        'standby_activations', 'standby_decisions', 'standby_audit'}
+    every = set(re.findall(r'CREATE TABLE IF NOT EXISTS (\w+)', up))
+    down = src.split('def downgrade')[1]
+    assert all(t in down for t in every) and 'standby_audit_append_only' in down
     heads = [p.name for p in (ROOT / 'app/migrations/versions').glob('*.py')
              if '"0064_local_standby"' in p.read_text() and 'down_revision' in p.read_text() and p.name != '0064_local_standby.py']
     assert heads == []                                          # nobody else builds on 0064 yet: single head
@@ -94,3 +101,70 @@ def test_standby_node_suite_passes():
                          capture_output=True, text=True, timeout=600, cwd=ROOT / 'standby')
     assert out.returncode == 0, out.stdout[-3000:] + out.stderr[-2000:]
     assert re.search(r'\d+ passed', out.stdout)
+
+
+# ------------------------------------------------- staging / four-eyes logic (no DB)
+def test_manifest_is_order_independent_and_sensitive_to_every_checked_field():
+    from mesflow.db.repositories.standby import StandbyRepository as R
+    rows = [{'event_id': 'b', 'seq': 2, 'payload_hash': 'p2', 'state': 'STAGED', 'review_reasons': []},
+            {'event_id': 'a', 'seq': 1, 'payload_hash': 'p1', 'state': 'STAGED', 'review_reasons': ['X']}]
+    base = R._manifest('APPLY', 'n', 'S1', rows, {'a': [], 'b': []})
+    assert base == R._manifest('APPLY', 'n', 'S1', list(reversed(rows)), {'a': [], 'b': []})
+    assert base != R._manifest('DISCARD', 'n', 'S1', rows, {'a': [], 'b': []})
+    assert base != R._manifest('APPLY', 'n', 'S1', rows, {'a': ['QC_HOLD_NOW'], 'b': []})      # a live check changed
+    changed = [dict(rows[0], state='RETRY'), rows[1]]
+    assert base != R._manifest('APPLY', 'n', 'S1', changed, {'a': [], 'b': []})
+    assert base != R._manifest('APPLY', 'n', 'S1', [dict(rows[0], payload_hash='px'), rows[1]], {'a': [], 'b': []})
+
+
+def test_hard_reasons_and_action_names():
+    from mesflow.db.repositories import standby as sb
+    assert sb.StandbyRepository._hard(['FENCED', 'PROVISIONAL:SNAPSHOT_STALE'], []) == ['FENCED']
+    assert sb.StandbyRepository._hard(['OWNERSHIP_UNVERIFIED'], ['POSSIBLE_DUPLICATE_START']) == []
+    assert sb._action('retry') == 'APPLY' and sb._action('Discard') == 'DISCARD'
+    with pytest.raises(ValueError):
+        sb._action('force')
+
+
+@pytest.mark.parametrize('role', ['supervisor', 'operator', 'viewer', ''])
+def test_only_admin_or_manager_may_decide(role):
+    from mesflow.db.repositories import standby as sb
+    with pytest.raises(sb.FourEyesError):
+        sb._require_approver('someone', role)
+    sb._require_approver('someone', 'manager')
+    sb._require_approver('someone', 'ADMIN')
+
+
+def _row(kind='START', **over):
+    item = {'event_type': kind, 'station_code': 'S1', 'employee_id': 1, 'operation_id': 2,
+            'received_at': '2026-12-03T08:00:00+00:00', 'session_key': 'LS:x', 'good_qty': 1}
+    return {'event_id': '00000000-0000-0000-0000-000000000001', 'node_id': 'n1', 'payload': {**item, **over}}
+
+
+def test_apply_classifies_business_refusal_vs_infrastructure(monkeypatch):
+    """Business refusals are REJECTED_ON_APPLY (reviewable), infrastructure is RETRY
+    (actionable) -- never a silent drop, never a stuck state."""
+    from mesflow.db.repositories import execution, standby as sb
+    from mesflow.db.repositories.base import ConflictError
+    repo = sb.StandbyRepository()
+    monkeypatch.setattr(repo, '_station', lambda code: {'id': 9, 'code': code})
+    calls = []
+
+    class Fake:
+        def __init__(self, exc=None):
+            self.exc = exc
+
+        def start(self, data, **kw):
+            calls.append(data)
+            if self.exc:
+                raise self.exc
+            return {'session': {'id': 77}, 'idempotent_replay': False}
+    for exc, want in ((ConflictError('overlap'), 'REJECTED_ON_APPLY'), (RuntimeError('db gone'), 'RETRY'),
+                      (OSError('reset'), 'RETRY'), (None, 'APPLIED')):
+        monkeypatch.setattr(execution, 'WorkSessionRepository', lambda e=exc: Fake(e))
+        state, reason, detail, sid = repo._apply_one(None, _row(), 'quanly', [])
+        assert state == want, (exc, state, reason)
+    assert all(c['request_id'] == 'EMG-00000000-0000-0000-0000-000000000001' for c in calls)   # stable idempotency key
+    assert calls[-1]['device_uuid'] == 'STANDBY:n1' and calls[-1]['occurred_at'].isoformat().startswith('2026-12-03T08:00')
+    state, reason, _, _ = repo._apply_one(None, _row(), 'quanly', ['QC_HOLD_NOW'])
+    assert (state, reason) == ('REJECTED_ON_APPLY', 'QC_HOLD')                                 # QC re-checked first

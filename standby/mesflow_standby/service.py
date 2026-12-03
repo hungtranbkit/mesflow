@@ -6,8 +6,16 @@ Modes per station:
                 accepts NO floor events (409 STANDBY_NOT_ACTIVE).
   EMERGENCY  -- entered only by a manual activation from a supervisor/manager/
                 admin after this node itself probed Main as failed. Events are
-                journalled here. Leaves only through a handback that Main's
-                admin APPROVED (signed receipt); there is no automatic failback.
+                journalled here.
+  DRAINING   -- a supervisor stopped new work: FINISH of open sessions only.
+  FROZEN     -- no event at all; the high-water mark (seq + row hash) is what
+                Main must reconcile before a handback.
+  HANDBACK_REQUESTED -> NORMAL only with a handback a SECOND person approved
+                on Main (signed receipt). There is no automatic failback.
+
+Upload sends events to Main's STAGING: "staged" is not "official". Only a
+second person's decision on Main applies them; the node learns the outcome
+from Main's ledger (APPLIED / DISCARDED / still waiting).
 """
 from __future__ import annotations
 
@@ -32,6 +40,25 @@ PIN_FAILURES_MAX = 5
 PIN_FAILURE_WINDOW_S = 900
 IMPORT_BATCH = 25
 SOURCES = ('CAMERA', 'USB_HID', 'MANUAL', 'SCANNER')
+
+
+# Main state (+ whether it still needs a person) -> what the node shows/keeps.
+#   STAGED      on Main, clean, waiting for a second person to apply (NOT official)
+#   QUARANTINED on Main, needs a person's review (flag, conflict, refused, retry)
+#   APPLIED     in Main's official ledger
+def map_main_state(state: str, review: list | None = None) -> str:
+    state = str(state or '').upper()
+    if state == 'STAGED':
+        return 'QUARANTINED' if review else 'STAGED'
+    return {'APPLIED': 'APPLIED', 'DISCARDED': 'DISCARDED', 'LOCAL_REJECTED': 'RECORDED',
+            'REJECTED_ON_APPLY': 'QUARANTINED', 'RETRY': 'QUARANTINED', 'REFUSED': 'QUARANTINED'}.get(state, 'RETRY')
+
+
+SYNC_LABELS = {'PENDING': 'Chỉ lưu trên máy (chưa gửi Main)', 'RETRY': 'Chưa gửi được, sẽ gửi lại',
+               'STAGED': 'Đã gửi Main – chờ duyệt (CHƯA chính thức)',
+               'QUARANTINED': 'Đã gửi Main – cần người xem xét (CHƯA chính thức)',
+               'APPLIED': 'Đã áp dụng chính thức trên Main', 'DISCARDED': 'Main đã huỷ (có lý do)',
+               'RECORDED': 'Bị từ chối tại máy, chỉ lưu vết'}
 
 
 class StandbyError(Exception):
@@ -154,6 +181,45 @@ class StandbyService:
                            check_space=False)
         raise StandbyError(code, http)
 
+    def _authorise(self, snap: Snapshot | None, username: str, pin: str) -> dict:
+        """Supervisor/manager/admin + own PIN, from the signed snapshot; 5 failures lock 15 min."""
+        if self._pin_failures(username) >= PIN_FAILURES_MAX:
+            self._deny(username, 'ACTIVATOR_LOCKED', 429)
+        act = snap.activators.get(username) if snap else None
+        if not act or username in snap.revoked_activators or act.get('role') not in self.cfg.activator_roles:
+            self._deny(username, 'ACTIVATOR_NOT_AUTHORISED')
+        if not verify_pin(pin, act.get('pin_kdf') or {}):
+            self._deny(username, 'PIN_INVALID')
+        return act
+
+    def drain(self, *, station_code: str, username: str, pin: str, reason: str) -> dict:
+        """Stop NEW work on the station (FINISH of open sessions still allowed).
+        The station freezes by itself when its last open session finishes."""
+        username, station_code, reason = (str(x or '').strip() for x in (username, station_code, reason))
+        username = username.lower()
+        if not station_code or not username or len(reason) < 5:
+            raise StandbyError('DRAIN_FIELDS_REQUIRED', 400, 'station_code, username, pin, reason (>=5 chars)')
+        act = self.journal.open_activation(station_code)
+        if not act:
+            raise StandbyError('NOT_IN_EMERGENCY', 409)
+        self._authorise(self.snapshot(), username, pin)
+        if act['status'] != 'ACTIVE':
+            raise StandbyError('NOT_ACTIVE', 409, f"station is {act['status']}")
+        return {'station_code': station_code, **self.journal.begin_drain(station_code, username, reason)}
+
+    def freeze(self, *, station_code: str, username: str, pin: str, reason: str) -> dict:
+        """DRAINING with sessions nobody can finish here: freeze anyway. Those
+        sessions are carried over (their START is applied, then finished on Main)."""
+        username, station_code, reason = (str(x or '').strip() for x in (username, station_code, reason))
+        username = username.lower()
+        if not station_code or not username or len(reason) < 5:
+            raise StandbyError('FREEZE_FIELDS_REQUIRED', 400, 'station_code, username, pin, reason (>=5 chars)')
+        act = self.journal.open_activation(station_code)
+        if not act or act['status'] != 'DRAINING':
+            raise StandbyError('NOT_DRAINING', 409, 'drain the station first')
+        self._authorise(self.snapshot(), username, pin)
+        return {'station_code': station_code, **self.journal.force_freeze(station_code, username, reason)}
+
     def activate(self, *, station_code: str, username: str, pin: str, reason: str,
                  partition_override: bool = False) -> dict:
         username = str(username or '').strip().lower()
@@ -166,13 +232,7 @@ class StandbyService:
         snap = self.snapshot()
         if snap is None or snap.age_state(self.clock(), self.cfg.max_soft_age_s, self.cfg.max_hard_age_s) == 'EXPIRED':
             self._deny(username, 'SNAPSHOT_EXPIRED', 409)
-        if self._pin_failures(username) >= PIN_FAILURES_MAX:
-            self._deny(username, 'ACTIVATOR_LOCKED', 429)
-        act = snap.activators.get(username)
-        if not act or username in snap.revoked_activators or act.get('role') not in self.cfg.activator_roles:
-            self._deny(username, 'ACTIVATOR_NOT_AUTHORISED')
-        if not verify_pin(pin, act.get('pin_kdf') or {}):
-            self._deny(username, 'PIN_INVALID')
+        act = self._authorise(snap, username, pin)
         if self.journal.open_activation(station_code):
             raise StandbyError('ALREADY_ACTIVE', 409, 'one writer per station: this station is already in EMERGENCY')
         probe = self.probe_main()
@@ -205,7 +265,10 @@ class StandbyService:
     def _payload_hash(body: dict) -> str:
         keys = ('event_id', 'event_type', 'station_code', 'employee_qr', 'operation_qr', 'local_session_key',
                 'good_qty', 'defect_qty', 'rework_qty', 'source', 'client_time')
-        return hashlib.sha256(canonical({k: body.get(k) for k in keys})).hexdigest()
+        doc = {k: body.get(k) for k in keys}
+        if body.get('prior_unknown'):
+            doc['prior_unknown'] = True          # only when set: older event hashes stay valid
+        return hashlib.sha256(canonical(doc)).hexdigest()
 
     @staticmethod
     def _public(row: dict, duplicate: bool = False) -> dict:
@@ -233,14 +296,19 @@ class StandbyService:
                 return self._public(existing, duplicate=True)    # lost-ACK resend: same answer
             station = str(body.get('station_code') or '').strip()
             activation = self.journal.open_activation(station)
-            if not activation or activation['status'] != 'ACTIVE':
+            if not activation:
                 raise StandbyError('STANDBY_NOT_ACTIVE', 409, 'normal mode: use the main kiosk; standby takes no writes')
+            if activation['status'] == 'DRAINING' and body['event_type'] == 'START':
+                raise StandbyError('DRAINING_NO_NEW_START', 409, 'station is draining: finish open work only')
+            if activation['status'] not in ('ACTIVE', 'DRAINING'):
+                raise StandbyError('STANDBY_NOT_ACTIVE', 409, f"station is {activation['status']}: no new events")
             if self.journal.read_only_reason:
                 raise StandbyError('JOURNAL_READ_ONLY', 507, self.journal.read_only_reason)
             snap = self.snapshot()
             d = decide(body, snapshot=snap, activation=activation,
                        open_local=self.journal.open_local_sessions(station), now=self.clock(),
-                       max_soft_age_s=self.cfg.max_soft_age_s, max_hard_age_s=self.cfg.max_hard_age_s)
+                       max_soft_age_s=self.cfg.max_soft_age_s, max_hard_age_s=self.cfg.max_hard_age_s,
+                       unknown_prior_window_s=self.cfg.unknown_prior_window_s)
             evidence = {'employee_qr_sha256': qr_hash(body.get('employee_qr')) if body.get('employee_qr') else '',
                         'operation_qr_sha256': qr_hash(body.get('operation_qr')) if body.get('operation_qr') else '',
                         'snapshot_version': snap.version if snap else 0}
@@ -298,45 +366,87 @@ class StandbyService:
             return {'sent': len(items), 'error': f'HTTP_{status}', 'body': body}
         results = []
         for r in body.get('results') or []:
-            state = {'APPLIED': 'APPLIED', 'DUPLICATE': 'APPLIED', 'QUARANTINED': 'QUARANTINED',
-                     'LOCAL_REJECTED': 'RECORDED', 'RETRY': 'RETRY', 'DISCARDED': 'DISCARDED'}.get(r.get('state'), 'RETRY')
-            results.append((r['event_id'], state, r))
+            results.append((r['event_id'], map_main_state(r.get('state'), r.get('review')), r))
         self.journal.mark_synced(results)
         return {'sent': len(items), 'results': len(results)}
+
+    def refresh_sync_states(self) -> dict:
+        """Read Main's ledger (read-only GET) so the node shows what really
+        happened: still staged, applied officially, or discarded."""
+        after, changed = 0, 0
+        while True:
+            try:
+                status, body = self.http.request('GET', f'/api/standby/v1/ledger?after_seq={after}&limit=500')
+            except (OSError, StandbyError) as exc:
+                return {'ok': False, 'error': 'NO_RESPONSE', 'detail': type(exc).__name__, 'changed': changed}
+            if status != 200:
+                return {'ok': False, 'error': f'HTTP_{status}', 'changed': changed}
+            items = body.get('items') or []
+            if not items:
+                return {'ok': True, 'changed': changed}
+            updates = []
+            for it in items:
+                local = self.journal.get_event(str(it['event_id']))
+                new = map_main_state(it.get('state'), it.get('review_reasons'))
+                # PENDING/RETRY are resent instead: the import reply is the authoritative answer.
+                if local and local['sync_state'] != new and local['sync_state'] not in ('PENDING', 'RETRY'):
+                    updates.append((local['event_id'], new, {**json.loads(local['sync_result'] or '{}'), 'main': it}))
+            if updates:
+                self.journal.mark_synced(updates)
+                changed += len(updates)
+            after = max(int(it['seq']) for it in items)
 
     def upload_all(self, max_rounds: int = 1000) -> dict:
         total = 0
         for _ in range(max_rounds):
             out = self.upload_once()
-            if out.get('error') or not out.get('sent'):
+            if out.get('error'):
                 return {**out, 'total_sent': total}
+            if not out.get('sent'):
+                return {**out, 'total_sent': total, 'ledger': self.refresh_sync_states()}
             total += out['sent']
             if all(e['sync_state'] == 'RETRY' for e in self.journal.pending_upload(IMPORT_BATCH)) and \
                     self.journal.pending_upload(IMPORT_BATCH):
                 return {'total_sent': total, 'stopped': 'ONLY_RETRY_LEFT'}
         return {'total_sent': total}
 
-    def reconcile(self) -> dict:
-        status, body = self.http.request('GET', f'/api/standby/v1/reconcile?node_id={self.cfg.node_id}')
-        local = self.journal.counts()
+    def reconcile(self, upto: int | None = None) -> dict:
+        """Compare Main's ledger with the journal: the whole journal, or only up
+        to a frozen high-water mark (other stations may still be writing)."""
+        query = f'/api/standby/v1/reconcile?node_id={self.cfg.node_id}' + (f'&upto={int(upto)}' if upto is not None else '')
+        try:
+            status, body = self.http.request('GET', query)
+        except (OSError, StandbyError) as exc:
+            return {'ok': False, 'error': 'NO_RESPONSE', 'detail': type(exc).__name__}
+        if upto is None:
+            local = self.journal.counts()
+            local_hash = self.journal.digest()
+        else:
+            local = self.journal.counts_upto(upto)
+            local_hash = local['row_hash']
         if status != 200:
             return {'ok': False, 'http': status, 'local': local}
         match = (int(body.get('max_seq') or 0) == local['max_seq'] and int(body.get('count') or 0) == local['count']
-                 and not body.get('missing_seqs') and body.get('last_row_hash') == self.journal.digest())
+                 and not body.get('missing_seqs') and body.get('last_row_hash') == local_hash)
+        self.refresh_sync_states()
         return {'ok': match, 'main': body, 'local': local}
 
     def request_handback(self, station_code: str, actor: str) -> dict:
         act = self.journal.open_activation(station_code)
         if not act:
             raise StandbyError('NOT_IN_EMERGENCY', 409)
-        rec = self.reconcile()
+        if act['status'] in ('ACTIVE', 'DRAINING'):
+            raise StandbyError('NOT_FROZEN', 409, 'drain the station (and let it freeze) before asking for handback')
+        if act['status'] == 'HANDBACK_REQUESTED':
+            return {'handback_id': act['handback_id'], 'state': 'PENDING', 'existing': True}
+        hwm = int(act['hwm_seq'] or 0)
+        rec = self.reconcile(upto=hwm)
         if not rec.get('ok'):
             raise StandbyError('RECONCILE_MISMATCH', 409, json.dumps(rec, default=str)[:500])
-        counts = self.journal.counts()
         status, body = self.http.request('POST', '/api/standby/v1/handback', {
             'node_id': self.cfg.node_id, 'station_code': station_code, 'activation_id': act['id'],
-            'epoch': act['epoch'], 'max_seq': counts['max_seq'], 'count': counts['count'],
-            'last_row_hash': self.journal.digest(), 'requested_by': actor})
+            'epoch': act['epoch'], 'frozen': True, 'max_seq': hwm, 'count': rec['local']['count'],
+            'last_row_hash': act['hwm_hash'], 'activated_by': act['activated_by'], 'requested_by': actor})
         if status not in (200, 201):
             raise StandbyError('HANDBACK_REQUEST_FAILED', 502, json.dumps(body)[:300])
         # Writes stop now: the station is going back to Main, no new local events.
@@ -348,9 +458,17 @@ class StandbyService:
         act = self.journal.open_activation(station_code)
         if not act or act['status'] != 'HANDBACK_REQUESTED':
             raise StandbyError('NO_HANDBACK_PENDING', 409)
-        status, body = self.http.request('GET', f"/api/standby/v1/handback/{act['handback_id']}")
+        try:
+            status, body = self.http.request('GET', f"/api/standby/v1/handback/{act['handback_id']}")
+        except (OSError, StandbyError) as exc:
+            return {'state': 'UNKNOWN', 'detail': type(exc).__name__}
         if status != 200:
             return {'state': 'UNKNOWN', 'http': status}
+        if body.get('state') == 'REJECTED':
+            # Back to FROZEN: decide what Main asks for, then request again. No failback.
+            self.journal.set_activation_status(act['id'], 'FROZEN', 'main', {'handback_rejected': act['handback_id'],
+                                                                            'note': str(body.get('note') or '')[:300]})
+            return {'state': 'REJECTED', 'note': body.get('note') or '', 'mode': 'FROZEN'}
         if body.get('state') != 'APPROVED':
             return {'state': body.get('state')}
         receipt = body.get('receipt') or {}
@@ -372,7 +490,8 @@ class StandbyService:
         return (ed25519.verify(bytes.fromhex(pub), canonical(body), sig)
                 and receipt.get('node_id') == self.cfg.node_id and receipt.get('station_code') == act['station_code']
                 and str(receipt.get('handback_id')) == str(act['handback_id'])
-                and receipt.get('last_row_hash') == self.journal.digest())
+                and int(receipt.get('max_seq') or 0) == int(act['hwm_seq'] or 0)
+                and receipt.get('last_row_hash') == act['hwm_hash'] == self.journal.row_hash_at(act['hwm_seq'] or 0))
 
     # ------------------------------------------------------------------ status
     def mode(self, station_code: str) -> str:
@@ -396,7 +515,12 @@ class StandbyService:
             'last_snapshot_error': self.last_snapshot_error,
             'stations': [{'station_code': a['station_code'], 'mode': 'EMERGENCY' if a['status'] == 'ACTIVE' else a['status'],
                           'ownership': a['ownership'], 'epoch': a['epoch'], 'activation_mode': a['mode'],
-                          'activated_by': a['activated_by'], 'activated_at': iso(a['activated_at'])} for a in acts],
+                          'activated_by': a['activated_by'], 'activated_at': iso(a['activated_at']),
+                          'hwm_seq': a['hwm_seq'], 'carried_over': json.loads(a['carried_over'] or '[]'),
+                          'open_sessions': len(self.journal.open_local_sessions(a['station_code']))} for a in acts],
+            'sync': {state: {'count': n, 'label': SYNC_LABELS.get(state, state)}
+                     for state, n in self.journal.counts()['by_sync_state'].items()},
+            'official_note': 'Chỉ APPLIED là sản lượng chính thức trên Main; STAGED/QUARANTINED vẫn là dữ liệu tạm.',
             'last_backup': self.last_backup,
         }
 

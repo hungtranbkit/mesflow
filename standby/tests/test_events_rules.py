@@ -57,7 +57,7 @@ def test_double_start_same_person_refused(active):
 
 def test_main_side_open_session_makes_start_provisional(active):
     r = active.record_event(ev(emp='WF|EMP|E004'))
-    assert r['status'] == 'PROVISIONAL' and r['reasons'] == ['MAIN_SESSION_STATE_UNKNOWN']
+    assert r['status'] == 'PROVISIONAL' and r['reasons'] == ['MAIN_SESSION_STATE_UNKNOWN', 'UNKNOWN_PRIOR_OUTCOME']
 
 
 def test_finishing_a_main_session_is_provisional(active):
@@ -107,3 +107,22 @@ def test_open_sessions_rebuilt_from_journal_after_restart(active, make_service):
     again = make_service()
     assert [x['employee_no'] for x in again.open_sessions('ST1')] == ['E002']
     assert again.record_event(ev(emp='WF|EMP|E002'))['reasons'] == ['ALREADY_OPEN']
+
+
+# ------------------------------------------------------- UNKNOWN_PRIOR_OUTCOME (QA L07)
+def test_unknown_prior_outcome_flag_window_and_operator_declared(active, clock):
+    """#81 §6.2: a START in the first 15 min of the window, or one the operator
+    marks "earlier result unknown", carries UNKNOWN_PRIOR_OUTCOME. Advisory:
+    status stays CONFIRMED_LOCAL; Main checks for a duplicate before applying."""
+    a1 = active.record_event(ev(emp='WF|EMP|E001'))
+    assert a1['status'] == 'CONFIRMED_LOCAL' and 'UNKNOWN_PRIOR_OUTCOME' in a1['reasons']
+    clock.t += 20 * 60
+    a2 = active.record_event(ev(emp='WF|EMP|E002'))
+    assert a2['status'] == 'CONFIRMED_LOCAL' and 'UNKNOWN_PRIOR_OUTCOME' not in a2['reasons']
+    body = ev(emp='WF|EMP|E003', prior_unknown=True)
+    a3 = active.record_event(body)
+    assert a3['status'] == 'CONFIRMED_LOCAL' and a3['reasons'] == ['UNKNOWN_PRIOR_OUTCOME']
+    assert active.record_event(dict(body))['duplicate'] is True
+    with pytest.raises(StandbyError) as e:            # the flag is part of the payload identity
+        active.record_event(dict(body, prior_unknown=False))
+    assert e.value.code == 'IDEMPOTENCY_PAYLOAD_CONFLICT'

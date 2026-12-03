@@ -7,10 +7,12 @@ normal online kiosk path.
 """
 from __future__ import annotations
 
-from flask import Blueprint, abort, jsonify, request, session
+from pathlib import Path
+
+from flask import Blueprint, Response, abort, jsonify, request, session
 
 from mesflow.db.repositories.base import ConflictError, NotFoundError
-from mesflow.db.repositories.standby import StandbyRepository, enabled
+from mesflow.db.repositories.standby import FourEyesError, StandbyRepository, enabled
 from mesflow.web.auth import roles_required
 
 bp = Blueprint('standby', __name__, url_prefix='/api/standby/v1')
@@ -37,12 +39,20 @@ def _guard():
 
 
 def _fail(exc: Exception):
-    code = 404 if isinstance(exc, NotFoundError) else 409 if isinstance(exc, ConflictError) else 400
+    code = (404 if isinstance(exc, NotFoundError) else 409 if isinstance(exc, ConflictError)
+            else 403 if isinstance(exc, FourEyesError) else 400)
     return jsonify(ok=False, error=type(exc).__name__, message=str(exc)), code
 
 
 def _actor() -> str:
     return str(session.get('username') or 'unknown')
+
+
+def _role() -> str:
+    return str(session.get('role') or '').strip().lower()
+
+
+DECISION_ERRORS = (ValueError, ConflictError, NotFoundError, FourEyesError)
 
 
 # ----------------------------------------------------------------- node API
@@ -67,14 +77,26 @@ def import_events():
 @bp.get('/reconcile')
 def reconcile():
     node = _node()
-    return jsonify(StandbyRepository().reconcile(node['node_id']))
+    upto = request.args.get('upto', type=int)
+    return jsonify(StandbyRepository().reconcile(node['node_id'], upto=upto))
+
+
+@bp.get('/ledger')
+def ledger():
+    """The node learns what Main did with its events (STAGED/APPLIED/...)."""
+    node = _node()
+    return jsonify(ok=True, items=StandbyRepository().ledger(node['node_id'], request.args.get('after_seq', 0, type=int),
+                                                             request.args.get('limit', 500, type=int)))
 
 
 @bp.post('/handback')
 def request_handback():
     node = _node()
     body = request.get_json(silent=True) or {}
-    out = StandbyRepository().request_handback(node['node_id'], body)
+    try:
+        out = StandbyRepository().request_handback(node['node_id'], body)
+    except ConflictError as exc:
+        return _fail(exc)
     return jsonify(out), 200 if out.get('existing') else 201
 
 
@@ -149,18 +171,54 @@ def activator_pin():
 @bp.get('/admin/quarantine')
 @roles_required('admin', 'manager')
 def quarantine():
+    """Everything still waiting for a person: STAGED / RETRY / REJECTED_ON_APPLY."""
     return jsonify(ok=True, items=StandbyRepository().quarantined(request.args.get('node_id') or None))
 
 
+@bp.get('/admin/incidents')
+@roles_required('admin', 'manager')
+def incidents():
+    return jsonify(ok=True, items=StandbyRepository().incidents())
+
+
+@bp.get('/admin/preview')
+@roles_required('admin', 'manager')
+def preview():
+    ids = [x for x in str(request.args.get('event_ids') or '').split(',') if x.strip()]
+    try:
+        return jsonify(ok=True, **StandbyRepository().preview(str(request.args.get('node_id') or ''),
+                                                             str(request.args.get('station_code') or ''),
+                                                             str(request.args.get('action') or 'apply'), ids or None))
+    except DECISION_ERRORS as exc:
+        return _fail(exc)
+
+
+@bp.post('/admin/decisions')
+@roles_required('admin', 'manager')
+def decisions():
+    """Four-eyes batch decision on a previewed manifest (apply / retry / discard)."""
+    _guard()
+    body = request.get_json(silent=True) or {}
+    try:
+        return jsonify(ok=True, **StandbyRepository().decide(
+            decision_id=str(body.get('decision_id') or ''), node_id=str(body.get('node_id') or ''),
+            station_code=str(body.get('station_code') or ''), action=str(body.get('action') or ''),
+            event_ids=list(body.get('event_ids') or []), manifest_sha256=str(body.get('manifest_sha256') or ''),
+            note=str(body.get('note') or ''), actor=_actor(), actor_role=_role()))
+    except DECISION_ERRORS as exc:
+        return _fail(exc)
+
+
 @bp.post('/admin/events/<event_id>/resolve')
-@roles_required('admin')
+@roles_required('admin', 'manager')
 def resolve(event_id):
     _guard()
     body = request.get_json(silent=True) or {}
     try:
-        return jsonify(ok=True, item=StandbyRepository().resolve(event_id, str(body.get('action') or ''), _actor(),
-                                                                 str(body.get('note') or '')))
-    except (ValueError, ConflictError, NotFoundError) as exc:
+        return jsonify(ok=True, item=StandbyRepository().resolve(
+            event_id, str(body.get('action') or ''), _actor(), str(body.get('note') or ''), actor_role=_role(),
+            decision_id=body.get('decision_id') or None, manifest_sha256=body.get('manifest_sha256') or None))
+    except DECISION_ERRORS as exc:
         return _fail(exc)
 
 
@@ -173,16 +231,65 @@ def handbacks():
 @bp.get('/admin/reconcile/<node_id>')
 @roles_required('admin', 'manager')
 def admin_reconcile(node_id):
-    return jsonify(ok=True, **StandbyRepository().reconcile(node_id))
+    return jsonify(ok=True, **StandbyRepository().reconcile(node_id, upto=request.args.get('upto', type=int)))
 
 
 @bp.post('/admin/handbacks/<handback_id>/approve')
-@roles_required('admin')
+@roles_required('admin', 'manager')
 def approve(handback_id):
     _guard()
     body = request.get_json(silent=True) or {}
     try:
-        return jsonify(ok=True, **StandbyRepository().approve_handback(handback_id, _actor(), str(body.get('note') or '')))
-    except (ConflictError, NotFoundError) as exc:
+        return jsonify(ok=True, **StandbyRepository().approve_handback(handback_id, _actor(), str(body.get('note') or ''),
+                                                                      actor_role=_role()))
+    except DECISION_ERRORS as exc:
         return _fail(exc)
 
+
+@bp.post('/admin/handbacks/<handback_id>/reject')
+@roles_required('admin', 'manager')
+def reject(handback_id):
+    _guard()
+    body = request.get_json(silent=True) or {}
+    try:
+        return jsonify(ok=True, **StandbyRepository().reject_handback(handback_id, _actor(), str(body.get('note') or ''),
+                                                                     actor_role=_role()))
+    except DECISION_ERRORS as exc:
+        return _fail(exc)
+
+
+@bp.get('/admin/audit')
+@roles_required('admin', 'manager')
+def audit():
+    return jsonify(ok=True, items=StandbyRepository().audit_log(request.args.get('limit', 200, type=int)))
+
+
+CONSOLE = Path(__file__).resolve().parent / 'standby_console'   # not under /static: served only while the flag is ON
+
+
+@bp.get('/admin/console')
+@roles_required('admin', 'manager')
+def console():
+    """Minimal incident/staging/handback console. Exists only while the flag is ON."""
+    return _static('console.html', 'text/html; charset=utf-8')
+
+
+@bp.get('/admin/console/<name>')
+@roles_required('admin', 'manager')
+def console_asset(name):
+    types = {'console.js': 'text/javascript; charset=utf-8', 'console.css': 'text/css; charset=utf-8'}
+    if name not in types:
+        abort(404)
+    return _static(name, types[name])
+
+
+def _static(name: str, ctype: str) -> Response:
+    resp = Response((CONSOLE / name).read_bytes(), mimetype=ctype.split(';')[0])
+    resp.headers['Content-Type'] = ctype
+    resp.headers['Cache-Control'] = 'no-store'
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    resp.headers['X-Frame-Options'] = 'DENY'
+    resp.headers['Content-Security-Policy'] = ("default-src 'none'; script-src 'self'; style-src 'self'; "
+                                               "connect-src 'self'; img-src 'self'; base-uri 'none'; "
+                                               "form-action 'none'; frame-ancestors 'none'")
+    return resp

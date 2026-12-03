@@ -34,7 +34,9 @@ const check = (n, ok, d = '') => { results.push({ name: n, ok: !!ok, detail: d }
   await page.fill('#scanInput', 'WF|EMP|E001'); await page.press('#scanInput', 'Enter');
   await page.fill('#scanInput', 'WF|OP|OP10'); await page.press('#scanInput', 'Enter');
   await page.waitForFunction(() => document.querySelector('#results li .st-CONFIRMED_LOCAL'));
-  check('START recorded (Đã ghi)', true);
+  check('START recorded as temporary, never "success"', (await page.textContent('#results')).includes('Đã lưu trên máy (tạm)')
+    && !(await page.textContent('#emergencyView')).includes('Thành công'));
+  check('red banner says data is temporary until approved', (await page.textContent('#emergencyView .banner')).includes('dữ liệu TẠM'));
   // QC hold refused
   await page.fill('#scanInput', 'WF|EMP|E002'); await page.press('#scanInput', 'Enter');
   await page.fill('#scanInput', 'WF|OP|OP11'); await page.press('#scanInput', 'Enter');
@@ -80,8 +82,44 @@ const check = (n, ok, d = '') => { results.push({ name: n, ok: !!ok, detail: d }
   check('390px: no horizontal overflow', ovf <= 1, `overflow=${ovf}`);
   const tooSmall = await mp.evaluate(() => [...document.querySelectorAll('#emergencyView button')].filter(b => b.offsetParent && b.getBoundingClientRect().height < 44).length);
   check('touch targets >= 44px', tooSmall === 0, `small=${tooSmall}`);
-  // Expected network errors only: the deliberate wrong-PIN 403 and the deliberately reset lost-ACK reply.
-  const unexpected = errors.filter(e => !/Failed to load resource: (the server responded with a status of 403|net::ERR_CONNECTION_RESET)/.test(e));
+  // ---- drain -> freeze (high-water mark), labels stay honest
+  await page.goto(BASE + '/'); await page.waitForSelector('#emergencyView:not([hidden])');
+  await page.check('#priorUnknown');
+  await page.fill('#scanInput', 'WF|EMP|E002'); await page.press('#scanInput', 'Enter');
+  await page.fill('#scanInput', 'WF|OP|OP10'); await page.press('#scanInput', 'Enter');
+  await page.waitForFunction(() => document.querySelector('#results li:first-child').textContent.includes('Có thể trùng'));
+  check('operator-declared prior outcome flagged', true);
+  await page.click('#drainForm >> xpath=ancestor::details/summary');
+  await page.fill('#drainForm [name=username]', 'totruong');
+  await page.fill('#drainForm [name=pin]', '12345678');
+  await page.fill('#drainForm [name=reason]', 'Main đã phục hồi (diễn tập DEV)');
+  await page.click('#drainForm button[type=submit]');
+  await page.waitForSelector('#drainBanner:not([hidden])', { timeout: 15000 });
+  check('drain -> DRAINING banner, freeze form offered', (await page.textContent('#modeBadge')).includes('đang dừng') && await page.isVisible('#freezeForm'));
+  await page.fill('#scanInput', 'WF|EMP|E001'); await page.press('#scanInput', 'Enter');
+  await page.fill('#scanInput', 'WF|OP|OP10'); await page.press('#scanInput', 'Enter');
+  await page.waitForFunction(() => document.querySelector('#results li:first-child').textContent.includes('dừng nhận việc mới'));
+  check('START refused while draining', true);
+  for (let i = 0; i < 5 && await page.isVisible('#emergencyView'); i++) {
+    const btn = await page.$('#sessions li button'); if (!btn) { await page.waitForTimeout(500); continue; }
+    await btn.click(); await page.fill('#finishForm [name=good_qty]', '1'); await page.click('#finishForm button[type=submit]');
+    await page.waitForTimeout(1500);
+  }
+  await page.waitForSelector('#frozenView:not([hidden])', { timeout: 20000 });
+  const fz = await page.textContent('#frozenView');
+  check('last FINISH froze the station at a high-water mark', /Mốc đóng băng: seq \d+/.test(fz) && fz.includes('Chỉ lưu trên máy (chưa gửi Main)'), fz.slice(0, 160));
+  await page.screenshot({ path: `${OUT}/05-frozen-desktop.png`, fullPage: true });
+  const st2 = await (await page.request.get(BASE + '/standby/v1/status')).json();
+  check('status: FROZEN with hwm', st2.stations[0].mode === 'FROZEN' && st2.stations[0].hwm_seq === st2.journal.max_seq, JSON.stringify(st2.stations[0]).slice(0, 160));
+  await page.goto(BASE + '/dashboard.html');
+  await page.waitForFunction(() => document.getElementById('sync').children.length > 0);
+  const d2 = await page.textContent('main');
+  check('dashboard separates staged from official', d2.includes('CHƯA chính thức') && d2.includes('CHÍNH THỨC') && d2.includes('mốc seq'));
+  await page.screenshot({ path: `${OUT}/06-dashboard-frozen.png`, fullPage: true });
+
+  // Expected network errors only: the deliberate wrong-PIN 403, the START refused while draining (409)
+  // and the deliberately reset lost-ACK reply.
+  const unexpected = errors.filter(e => !/Failed to load resource: (the server responded with a status of (403|409)|net::ERR_CONNECTION_RESET)/.test(e));
   check('no page errors / CSP violations', unexpected.length === 0 && !errors.some(e => /Content Security Policy|Refused to/.test(e)), JSON.stringify(unexpected.slice(0, 3)));
   fs.writeFileSync(`${OUT}/results.json`, JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length; console.log(`SUMMARY ${results.length - failed}/${results.length} passed`);

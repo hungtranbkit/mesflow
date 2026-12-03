@@ -1,7 +1,8 @@
 """Local Standby (ADR-002): nodes, station grants (fencing), activator PINs,
-the idempotent import ledger and approved handbacks.
+the idempotent import STAGING ledger, emergency activations (incidents),
+four-eyes decisions, approved handbacks and an append-only audit trail.
 
-Additive only: five NEW tables, no change to any existing table or row, no
+Additive only: eight NEW tables, no change to any existing table or row, no
 backfill. Nothing reads them unless MESFLOW_STANDBY_ENABLED=1, so an image
 with this migration behaves exactly like one without it while the flag is
 OFF (the default). Downgrade drops only these tables.
@@ -49,6 +50,22 @@ def upgrade() -> None:
       updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
       revoked_at TIMESTAMPTZ NULL);
 
+    -- Emergency incident = one activation on one node, pinned at first import
+    -- (who activated it is the four-eyes reference and cannot change later).
+    CREATE TABLE IF NOT EXISTS standby_activations(
+      node_id TEXT NOT NULL REFERENCES standby_nodes(node_id) ON DELETE CASCADE,
+      activation_id BIGINT NOT NULL CHECK (activation_id >= 1),
+      station_code TEXT NOT NULL,
+      activated_by TEXT NOT NULL,
+      activator_role TEXT NOT NULL,
+      activated_at TIMESTAMPTZ NOT NULL,
+      mode TEXT NOT NULL,
+      ownership TEXT NOT NULL,
+      epoch INTEGER NOT NULL,
+      first_seen_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (node_id, activation_id));
+
+    -- Staging: import never touches business tables; only decide() applies.
     CREATE TABLE IF NOT EXISTS standby_import_events(
       event_id UUID PRIMARY KEY,
       node_id TEXT NOT NULL REFERENCES standby_nodes(node_id),
@@ -57,21 +74,56 @@ def upgrade() -> None:
       row_hash TEXT NOT NULL CHECK (row_hash ~ '^[0-9a-f]{64}$'),
       station_code TEXT NOT NULL,
       epoch INTEGER NOT NULL,
+      activation_id BIGINT NOT NULL DEFAULT 0,
       event_type TEXT NOT NULL,
       local_status TEXT NOT NULL,
-      state TEXT NOT NULL CHECK (state IN ('APPLIED','QUARANTINED','RETRY','LOCAL_REJECTED','DISCARDED')),
+      state TEXT NOT NULL CHECK (state IN ('STAGED','APPLIED','RETRY','REJECTED_ON_APPLY','LOCAL_REJECTED','DISCARDED')),
       reason_code TEXT NOT NULL DEFAULT '',
+      review_reasons JSONB NOT NULL DEFAULT '[]'::jsonb,
       server_session_id BIGINT NULL,
       payload JSONB NOT NULL,
       result JSONB NOT NULL DEFAULT '{}'::jsonb,
-      attempts INTEGER NOT NULL DEFAULT 1,
+      attempts INTEGER NOT NULL DEFAULT 0,
       received_at TIMESTAMPTZ NOT NULL,
       imported_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      resolved_by TEXT NOT NULL DEFAULT '',
-      resolved_at TIMESTAMPTZ NULL,
-      resolution_note TEXT NOT NULL DEFAULT '' CHECK (char_length(resolution_note) <= 500),
+      decision_id UUID NULL,
+      decided_by TEXT NOT NULL DEFAULT '',
+      decided_at TIMESTAMPTZ NULL,
+      decision_note TEXT NOT NULL DEFAULT '' CHECK (char_length(decision_note) <= 500),
       UNIQUE (node_id, seq));
     CREATE INDEX IF NOT EXISTS ix_standby_import_state ON standby_import_events(node_id, state);
+    CREATE INDEX IF NOT EXISTS ix_standby_import_station ON standby_import_events(node_id, station_code, state);
+
+    -- One row per four-eyes decision (apply / retry / discard), idempotent by id.
+    CREATE TABLE IF NOT EXISTS standby_decisions(
+      id UUID PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('APPLY','DISCARD')),
+      node_id TEXT NOT NULL,
+      station_code TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      manifest_sha256 TEXT NOT NULL,
+      request_sha256 TEXT NOT NULL,
+      event_ids JSONB NOT NULL,
+      note TEXT NOT NULL DEFAULT '' CHECK (char_length(note) <= 500),
+      result JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP);
+
+    -- Append-only server-side audit (UPDATE/DELETE refused by trigger).
+    CREATE TABLE IF NOT EXISTS standby_audit(
+      id BIGSERIAL PRIMARY KEY,
+      at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      actor TEXT NOT NULL,
+      action TEXT NOT NULL,
+      node_id TEXT NOT NULL DEFAULT '',
+      station_code TEXT NOT NULL DEFAULT '',
+      target TEXT NOT NULL DEFAULT '',
+      detail JSONB NOT NULL DEFAULT '{}'::jsonb);
+    CREATE OR REPLACE FUNCTION standby_audit_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'standby_audit is append-only'; END $$;
+    DROP TRIGGER IF EXISTS trg_standby_audit_append_only ON standby_audit;
+    CREATE TRIGGER trg_standby_audit_append_only BEFORE UPDATE OR DELETE ON standby_audit
+      FOR EACH ROW EXECUTE FUNCTION standby_audit_append_only();
 
     CREATE TABLE IF NOT EXISTS standby_handbacks(
       id UUID PRIMARY KEY,
@@ -83,6 +135,7 @@ def upgrade() -> None:
       event_count BIGINT NOT NULL,
       last_row_hash TEXT NOT NULL,
       requested_by TEXT NOT NULL DEFAULT '',
+      activated_by TEXT NOT NULL DEFAULT '',
       requested_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
       state TEXT NOT NULL DEFAULT 'PENDING' CHECK (state IN ('PENDING','APPROVED','REJECTED')),
       decided_by TEXT NOT NULL DEFAULT '',
@@ -95,6 +148,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    for table in ('standby_handbacks', 'standby_import_events', 'standby_activators',
-                  'standby_station_grants', 'standby_nodes'):
+    for table in ('standby_audit', 'standby_decisions', 'standby_handbacks', 'standby_import_events',
+                  'standby_activations', 'standby_activators', 'standby_station_grants', 'standby_nodes'):
         op.execute(f'DROP TABLE IF EXISTS {table}')
+    op.execute('DROP FUNCTION IF EXISTS standby_audit_append_only()')

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Standby – sự cố khẩn cấp</title>
+<link rel="stylesheet" href="/api/standby/v1/admin/console/console.css">
+</head>
+<body>
+<header>
+  <h1>Local Standby: sự cố khẩn cấp</h1>
+  <p class="warn">Sự kiện khẩn cấp nằm ở <b>staging</b>: <b>chưa</b> phải sản lượng chính thức cho tới khi được áp dụng.
+    Người đã bật khẩn cấp <b>không</b> được tự duyệt; mọi quyết định đều được ghi audit.</p>
+  <p id="msg" role="status" aria-live="polite"></p>
+</header>
+
+<section>
+  <h2>Sự cố (activation)</h2>
+  <button id="reload" type="button">Tải lại</button>
+  <table id="incidents"><thead><tr>
+    <th>Node</th><th>Trạm</th><th>#</th><th>Người bật</th><th>Chế độ</th><th>Ownership</th><th>Bật lúc</th>
+    <th>Chờ quyết định</th><th>Cần xem xét</th><th>Theo trạng thái</th><th>Handback</th><th></th></tr></thead><tbody></tbody></table>
+</section>
+
+<section id="staging" hidden>
+  <h2>Staging: <span id="sel"></span></h2>
+  <p>Chọn sự kiện rồi bấm <b>Xem trước</b>. Server tính manifest (hash); bạn chỉ xác nhận đúng manifest đó.
+    Nếu dữ liệu đổi giữa lúc xem và lúc xác nhận, server từ chối (xem trước lại).</p>
+  <label><input type="checkbox" id="all"> Chọn tất cả</label>
+  <table id="events"><thead><tr><th></th><th>seq</th><th>Loại</th><th>Trạng thái</th><th>NV</th><th>OP</th>
+    <th>Tốt/Lỗi/Sửa</th><th>Giờ ghi (laptop)</th><th>Cờ local</th><th>Cần xem xét</th><th>Kiểm tra hiện tại</th><th>Lần thử</th></tr></thead><tbody></tbody></table>
+  <div class="actions">
+    <button id="pv-apply" type="button">Xem trước: áp dụng / thử lại</button>
+    <button id="pv-discard" type="button">Xem trước: huỷ bỏ</button>
+  </div>
+  <div id="confirm" hidden>
+    <h3>Xác nhận <span id="cf-action"></span></h3>
+    <p>Manifest: <code id="cf-manifest"></code></p>
+    <p id="cf-summary"></p>
+    <label>Ghi chú / lý do (bắt buộc khi huỷ hoặc khi có cờ, ≥ 5 ký tự)<br><textarea id="cf-note" rows="2" cols="60"></textarea></label><br>
+    <button id="cf-go" type="button">Xác nhận quyết định</button>
+    <button id="cf-cancel" type="button">Thôi</button>
+  </div>
+</section>
+
+<section>
+  <h2>Handback</h2>
+  <table id="handbacks"><thead><tr><th>Node</th><th>Trạm</th><th>#</th><th>Mốc đóng băng (seq)</th><th>Số sự kiện</th>
+    <th>Người bật</th><th>Người yêu cầu</th><th>Trạng thái</th><th>Người duyệt</th><th></th></tr></thead><tbody></tbody></table>
+</section>
+
+<section>
+  <h2>Audit (mới nhất)</h2>
+  <table id="audit"><thead><tr><th>Lúc</th><th>Ai</th><th>Hành động</th><th>Node</th><th>Trạm</th><th>Đối tượng</th><th>Chi tiết</th></tr></thead><tbody></tbody></table>
+</section>
+<script src="/api/standby/v1/admin/console/console.js"></script>
+</body>
+</html>

@@ -10,6 +10,12 @@ Invariants (ADR-002 §6):
   (fail closed): nothing new is accepted, everything stored stays exportable.
 * At most one non-CLOSED activation per station (partial UNIQUE index):
   single writer per station on this node.
+* Activation lifecycle: ACTIVE -> DRAINING (no new START) -> FROZEN (no
+  event at all; high-water mark = last seq + its row hash, set in the SAME
+  transaction as the event that closed the last open session, so no event
+  can slip in between) -> HANDBACK_REQUESTED -> CLOSED (only with Main's
+  signed receipt). A rejected handback goes back to FROZEN. Nothing is ever
+  deleted from the journal.
 """
 from __future__ import annotations
 
@@ -23,7 +29,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SQLITE_FULL = 13
+SQLITE_IOERR_WRITE = 778      # EFBIG / ENOSPC / quota surface here, not as SQLITE_FULL
 GENESIS = '0' * 64
 
 DDL = """
@@ -105,6 +113,7 @@ class Journal:
         except OSError:
             pass
         self.db.executescript(DDL)
+        self._add_columns()
         if self.meta('schema_version') is None:
             self._write(lambda c: c.execute("INSERT INTO meta VALUES('schema_version',?)", (str(SCHEMA_VERSION),)),
                         check_space=False)
@@ -113,6 +122,20 @@ class Journal:
             self.read_only_reason = 'CHAIN_OR_INTEGRITY:' + problem
         else:
             self._rebuild_open_sessions()
+
+    ACTIVATION_COLUMNS = (('drain_started_at', 'REAL'), ('drained_by', "TEXT NOT NULL DEFAULT ''"),
+                          ('frozen_at', 'REAL'), ('frozen_by', "TEXT NOT NULL DEFAULT ''"),
+                          ('hwm_seq', 'INTEGER'), ('hwm_hash', "TEXT NOT NULL DEFAULT ''"),
+                          ('carried_over', "TEXT NOT NULL DEFAULT '[]'"))
+
+    def _add_columns(self) -> None:
+        """Additive schema v2 (drain/freeze); safe on an existing v1 journal."""
+        have = {r['name'] for r in self.db.execute('PRAGMA table_info(activations)')}
+        for name, decl in self.ACTIVATION_COLUMNS:
+            if name not in have:
+                self.db.execute(f'ALTER TABLE activations ADD COLUMN {name} {decl}')
+        if self.meta('schema_version') not in (None, str(SCHEMA_VERSION)):
+            self.db.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(SCHEMA_VERSION),))
 
     def _rebuild_open_sessions(self) -> None:
         def fn(c):
@@ -145,7 +168,9 @@ class Journal:
                 self._rollback(cur)
                 text = str(exc).lower()
                 if 'full' in text or 'disk i/o' in text or 'readonly' in text:
-                    self.read_only_reason = 'DISK_FULL_READONLY' if 'full' in text else 'STORAGE_ERROR'
+                    code = getattr(exc, 'sqlite_errorcode', None)
+                    full = 'full' in text or code in (SQLITE_FULL, SQLITE_IOERR_WRITE)
+                    self.read_only_reason = 'DISK_FULL_READONLY' if full else 'STORAGE_ERROR'
                     raise JournalReadOnly(self.read_only_reason) from exc
                 raise
             except BaseException:
@@ -248,11 +273,60 @@ class Journal:
     def set_activation_status(self, activation_id: int, status: str, actor: str, detail: dict,
                               handback_id: str = '') -> None:
         def fn(c):
-            c.execute('UPDATE activations SET status=?, handback_id=CASE WHEN ?<>\'\' THEN ? ELSE handback_id END, '
-                      'closed_at=CASE WHEN ?=\'CLOSED\' THEN ? ELSE closed_at END WHERE id=?',
-                      (status, handback_id, handback_id, status, self.clock(), activation_id))
+            c.execute('UPDATE activations SET status=?, handback_id=CASE WHEN ?<>\'\' THEN ? WHEN ?=\'FROZEN\' THEN \'\' '
+                      'ELSE handback_id END, closed_at=CASE WHEN ?=\'CLOSED\' THEN ? ELSE closed_at END WHERE id=?',
+                      (status, handback_id, handback_id, status, status, self.clock(), activation_id))
             self._audit(c, actor, 'ACTIVATION_' + status, {**detail, 'activation_id': activation_id})
         self._write(fn, check_space=False)
+
+    def _last(self, c) -> tuple[int, str]:
+        last = c.execute('SELECT seq,row_hash FROM events ORDER BY seq DESC LIMIT 1').fetchone()
+        return (last['seq'], last['row_hash']) if last else (0, GENESIS)
+
+    def _freeze(self, c, act: dict, actor: str, reason: str, carried: list[str]) -> dict:
+        seq, h = self._last(c)
+        c.execute("""UPDATE activations SET status='FROZEN', frozen_at=?, frozen_by=?, hwm_seq=?, hwm_hash=?,
+                     carried_over=? WHERE id=?""", (self.clock(), actor, seq, h, _canonical(carried), act['id']))
+        self._audit(c, actor, 'ACTIVATION_FROZEN', {'activation_id': act['id'], 'station_code': act['station_code'],
+                                                    'hwm_seq': seq, 'hwm_hash': h, 'reason': reason,
+                                                    'carried_over': carried})
+        return {'status': 'FROZEN', 'hwm_seq': seq, 'hwm_hash': h, 'carried_over': carried}
+
+    def _open_keys(self, c, station_code: str) -> list[str]:
+        return [r['session_key'] for r in c.execute('SELECT session_key FROM open_sessions WHERE station_code=? ORDER BY start_seq',
+                                                    (station_code,))]
+
+    def begin_drain(self, station_code: str, actor: str, reason: str) -> dict:
+        """ACTIVE -> DRAINING; straight to FROZEN when nothing is open."""
+        def fn(c):
+            act = c.execute("SELECT * FROM activations WHERE station_code=? AND status<>'CLOSED'", (station_code,)).fetchone()
+            if not act or act['status'] != 'ACTIVE':
+                return {'status': act['status'] if act else 'NORMAL', 'changed': False}
+            c.execute("UPDATE activations SET status='DRAINING', drain_started_at=?, drained_by=? WHERE id=?",
+                      (self.clock(), actor, act['id']))
+            open_keys = self._open_keys(c, station_code)
+            self._audit(c, actor, 'ACTIVATION_DRAINING', {'activation_id': act['id'], 'station_code': station_code,
+                                                          'reason': reason, 'open_sessions': len(open_keys)})
+            if not open_keys:
+                return {**self._freeze(c, dict(act), actor, 'drained: no open session', []), 'changed': True}
+            return {'status': 'DRAINING', 'open_sessions': open_keys, 'changed': True}
+        return self._write(fn, check_space=False)
+
+    def force_freeze(self, station_code: str, actor: str, reason: str) -> dict:
+        """DRAINING -> FROZEN with sessions still open: they are carried over
+        (finished on Main after their START is applied)."""
+        def fn(c):
+            act = c.execute("SELECT * FROM activations WHERE station_code=? AND status<>'CLOSED'", (station_code,)).fetchone()
+            if not act or act['status'] != 'DRAINING':
+                return {'status': act['status'] if act else 'NORMAL', 'changed': False}
+            return {**self._freeze(c, dict(act), actor, reason, self._open_keys(c, station_code)), 'changed': True}
+        return self._write(fn, check_space=False)
+
+    def row_hash_at(self, seq: int) -> str:
+        if int(seq) <= 0:
+            return GENESIS
+        row = self.q1('SELECT row_hash FROM events WHERE seq=?', (int(seq),))
+        return row['row_hash'] if row else ''
 
     # ---------------------------------------------------------------- events
     def get_event(self, event_id: str) -> dict | None:
@@ -287,6 +361,9 @@ class Journal:
                 elif body['event_type'] == 'FINISH':
                     c.execute('DELETE FROM open_sessions WHERE session_key=?', (body['session_key'],))
             self._audit(c, actor, 'EVENT_' + str(row['status']), {'event_id': row['event_id'], 'seq': seq})
+            act = c.execute('SELECT * FROM activations WHERE id=?', (row['activation_id'],)).fetchone()
+            if act and act['status'] == 'DRAINING' and not self._open_keys(c, body['station_code']):
+                self._freeze(c, dict(act), actor, 'drained: last open session finished', [])
             return seq
         with self.lock:
             seq = self._write(fn)
@@ -307,6 +384,10 @@ class Journal:
                 c.execute('UPDATE events SET sync_state=?, sync_result=?, synced_at=? WHERE event_id=?',
                           (state, _canonical(result), now, event_id))
         self._write(fn, check_space=False)
+
+    def counts_upto(self, seq: int) -> dict:
+        row = self.q1('SELECT count(*) n FROM events WHERE seq<=?', (int(seq),))
+        return {'max_seq': int(seq), 'count': row['n'], 'row_hash': self.row_hash_at(seq)}
 
     def counts(self) -> dict:
         out = {'by_status': {}, 'by_sync_state': {}}

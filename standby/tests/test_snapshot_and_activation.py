@@ -128,7 +128,7 @@ def test_no_grant_means_unverified_ownership_and_provisional(make_service):
     out = _activate(s)
     assert out['ownership'] == 'UNVERIFIED' and out['epoch'] == 0
     r = s.record_event(ev())
-    assert r['status'] == 'PROVISIONAL' and r['reasons'] == ['OWNERSHIP_UNVERIFIED']
+    assert r['status'] == 'PROVISIONAL' and r['reasons'] == ['OWNERSHIP_UNVERIFIED', 'UNKNOWN_PRIOR_OUTCOME']
 
 
 def test_activation_needs_a_snapshot(make_service):

@@ -25,6 +25,9 @@ class Config:
     max_soft_age_s: int = 12 * 3600       # older -> new START is PROVISIONAL (SNAPSHOT_STALE)
     max_hard_age_s: int = 72 * 3600       # older -> START refused (cannot check QC/permission)
     min_free_mb: int = 200                # below this the journal refuses writes (fail closed)
+    # A START this soon after activation may repeat work whose online ACK was
+    # lost just before Main failed: flagged UNKNOWN_PRIOR_OUTCOME for review.
+    unknown_prior_window_s: int = 15 * 60
     snapshot_poll_s: int = 300            # normal mode: read-only cache refresh period
     backup_dir: Path | None = None        # periodic online backup target while EMERGENCY
     backup_interval_s: int = 300
@@ -51,7 +54,8 @@ def load(path: str | os.PathLike | None = None) -> Config:
     if path and Path(path).exists():
         raw = json.loads(Path(path).read_text(encoding='utf-8'))
     for key in ('data_dir', 'bind_host', 'port', 'main_base_url', 'node_id', 'site_id', 'min_free_mb',
-                'snapshot_poll_s', 'max_soft_age_s', 'max_hard_age_s', 'backup_dir', 'node_token_file'):
+                'snapshot_poll_s', 'max_soft_age_s', 'max_hard_age_s', 'backup_dir', 'node_token_file',
+                'unknown_prior_window_s'):
         env = os.environ.get('MESFLOW_STANDBY_' + key.upper())
         if env is not None:
             raw[key] = env

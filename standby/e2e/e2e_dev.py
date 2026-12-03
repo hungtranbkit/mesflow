@@ -6,9 +6,12 @@ production URL, database or secret. Writes evidence JSON lines to --out.
 Scenarios: normal mode (read-only cache, no standby writes, online path
 unchanged), refusal while Main is healthy, Main crash, DB failure probe,
 manual activation, START/FINISH/QC/stale/provisional rules, client lost ACK,
-power loss (kill -9 mid-burst), disk-full fail closed, Main schema rollback
-with the outbox kept, import with a dropped ACK (lossy proxy), partition
-conflict, reconciliation, approved handback (no auto failback), no double count.
+power loss (kill -9 mid-burst), disk-full fail closed, drain -> freeze
+(high-water mark), Main schema rollback with the outbox kept, import with a
+dropped ACK (lossy proxy) into STAGING ONLY, four-eyes batch decision on a
+previewed manifest (activator refused, lost decision ACK idempotent),
+partition conflict reviewed, reconciliation to the frozen mark, approved
+handback (no auto failback), no double count.
 """
 from __future__ import annotations
 
@@ -308,7 +311,7 @@ def main():
     log('backup.online_backup_verified', bool(bk.get('sha256')) and bk.get('events', 0) > 0, events=bk.get('events'))
     journal_before = sb.get('/standby/v1/status')['journal']
 
-    # ------------------------------------------- Main back, but schema rolled back
+    # ------------------------------------------- Main back: drain, then freeze (high-water mark)
     subprocess.run(['docker', 'start', apic], capture_output=True, timeout=60)
     ip = subprocess.run(['docker', 'inspect', '-f', '{{.NetworkSettings.Networks.bridge.IPAddress}}', apic],
                         capture_output=True, text=True).stdout.strip()
@@ -320,6 +323,27 @@ def main():
         except requests.RequestException:
             pass
         time.sleep(2)
+    mode = sb.get(f'/standby/v1/mode?station_code=SB-{sfx}')['mode']
+    log('recovery.main_healthy_no_auto_failback', mode == 'EMERGENCY', mode=mode)
+    r = sb.post('/standby/v1/handback/request', {'station_code': f'SB-{sfx}', 'actor': sup})
+    log('handback.refused_before_freeze', r.status_code == 409 and r.json()['code'] == 'NOT_FROZEN')
+    drn = {k: act[k] for k in ('station_code', 'username', 'pin')}
+    r = sb.post('/standby/v1/emergency/drain', {**drn, 'reason': 'DEV drill: Main recovered'})
+    open_n = len(r.json().get('open_sessions') or [])
+    log('drain.started', r.status_code == 200 and r.json()['status'] == 'DRAINING' and open_n >= 1, open_sessions=open_n)
+    rr = sb.post('/standby/v1/events', {'event_id': str(uuid.uuid4()), 'event_type': 'START', 'station_code': f'SB-{sfx}',
+                                         'employee_qr': emp(3), 'operation_qr': f'WF|OPID|{op_a}', 'source': 'MANUAL'})
+    log('drain.no_new_start', rr.status_code == 409 and rr.json()['code'] == 'DRAINING_NO_NEW_START')
+    r = sb.post('/standby/v1/emergency/freeze', {**drn, 'reason': 'DEV drill: carry burst sessions over to Main'})
+    fz = r.json()
+    log('drain.freeze_high_water_mark', r.status_code == 200 and fz['status'] == 'FROZEN' and len(fz['carried_over']) == open_n,
+        hwm_seq=fz.get('hwm_seq'), carried_over=len(fz.get('carried_over') or []))
+    rr = sb.post('/standby/v1/events', {'event_id': str(uuid.uuid4()), 'event_type': 'FINISH', 'station_code': f'SB-{sfx}',
+                                         'local_session_key': fz['carried_over'][0], 'good_qty': 1, 'source': 'MANUAL'})
+    log('freeze.no_event_after_mark', rr.status_code == 409 and sb.get('/standby/v1/status')['journal']['max_seq'] == fz['hwm_seq'])
+    journal_before = sb.get('/standby/v1/status')['journal']
+
+    # ------------------------------------------- Main schema rolled back: outbox kept
     down = subprocess.run(['docker', 'exec', apic, 'sh', '-c', 'cd /app && alembic downgrade 0063_kiosk_device_details'],
                           capture_output=True, text=True, timeout=120)
     up1 = sb.post('/standby/v1/sync/upload', {}).json()
@@ -334,52 +358,94 @@ def main():
     psql(pg, f"INSERT INTO standby_station_grants(node_id,station_id,epoch,valid_until) VALUES('{node}',{st_id},{g['epoch']},CURRENT_TIMESTAMP + interval '30 days')")
     sups.post(a.api + '/api/auth/login', json={'username': sup, 'password': 'Sup-' + sfx + '-Pw!9'}, timeout=10)
     sups.post(a.api + '/api/standby/v1/activator-pin', json={'pin': 'pin-' + sfx}, timeout=60)
+    adm.post(a.api + '/api/auth/login', json={'username': 'admin', 'password': pw}, timeout=10)
 
-    # ------------------------------------------- import with a dropped ACK
+    # ------------------------------------------- import with a dropped ACK: STAGING ONLY
+    standby_rows = f"SELECT count(*) FROM work_sessions WHERE station_id={st_id} AND device_uuid='STANDBY:{node}'"
+    biz_before = psql(pg, "SELECT (SELECT count(*) FROM work_sessions)||','||(SELECT count(*) FROM kiosk_idempotency)")
     proxy.drop_next_imports = 1
     up2 = sb.post('/standby/v1/sync/upload', {}, timeout=600).json()
     up3 = sb.post('/standby/v1/sync/upload', {}, timeout=600).json()
-    jn = sb.get('/standby/v1/status')['journal']
+    jn = sb.get('/standby/v1/status')
     ledger = psql(pg, f"SELECT state||':'||count(*) FROM standby_import_events WHERE node_id='{node}' GROUP BY state ORDER BY 1").split()
     log('import.lost_ack_resend_idempotent', up2.get('error') == 'NO_RESPONSE' or proxy.forwarded_imports >= 2,
-        first=up2, second=up3, node_states=jn['by_sync_state'], main_ledger=ledger)
+        first=up2, second=up3, node_states=jn['journal']['by_sync_state'], main_ledger=ledger)
+    biz_after = psql(pg, "SELECT (SELECT count(*) FROM work_sessions)||','||(SELECT count(*) FROM kiosk_idempotency)")
+    log('import.staging_only_no_business_write', biz_before == biz_after and psql(pg, standby_rows) == '0'
+        and 'APPLIED' not in jn['journal']['by_sync_state'],
+        business_before=biz_before, business_after=biz_after, node_sync=jn['sync'])
     rec = sb.post('/standby/v1/sync/reconcile', {}).json()
     log('reconcile.journal_equals_main_ledger', rec.get('ok') is True, main=rec.get('main', {}).get('by_state'),
         local_count=rec.get('local', {}).get('count'))
+
+    # ------------------------------------------- four-eyes decisions on a previewed manifest
+    mgr_name = f'sb_quanly_{sfx}'
+    r = adm.post(a.api + '/api/users', json={'username': mgr_name, 'display_name': 'Quản lý DEV', 'role': 'manager',
+                                            'password': 'Mgr-' + sfx + '-Pw!9'}, timeout=10)
+    mgr = requests.Session()
+    assert mgr.post(a.api + '/api/auth/login', json={'username': mgr_name, 'password': 'Mgr-' + sfx + '-Pw!9'}, timeout=10).ok
+    q = {'node_id': node, 'station_code': f'SB-{sfx}', 'action': 'apply'}
+    pv = mgr.get(a.api + '/api/standby/v1/admin/preview', params=q, timeout=60).json()
+    clean = pv['clean']
+    pv = mgr.get(a.api + '/api/standby/v1/admin/preview', params={**q, 'event_ids': ','.join(clean)}, timeout=60).json()
+    body = {'decision_id': str(uuid.uuid4()), 'node_id': node, 'station_code': f'SB-{sfx}', 'action': 'apply',
+            'event_ids': clean, 'manifest_sha256': pv['manifest_sha256'], 'note': ''}
+    r = sups.post(a.api + '/api/standby/v1/admin/decisions', json=body, timeout=60)
+    log('decision.activator_refused', r.status_code == 403, http=r.status_code)
+    r1 = mgr.post(a.api + '/api/standby/v1/admin/decisions', json=body, timeout=600)
+    r2 = mgr.post(a.api + '/api/standby/v1/admin/decisions', json=body, timeout=600)     # response "lost": same id again
+    res = r1.json().get('results') or []
+    log('decision.second_person_applies_clean_batch', r1.status_code == 200 and {x['state'] for x in res} == {'APPLIED'},
+        http=r1.status_code, events=len(res), states=sorted({x['state'] for x in res}))
+    log('decision.lost_ack_idempotent', r2.status_code == 200 and r2.json().get('duplicate') is True)
+    review = mgr.get(a.api + '/api/standby/v1/admin/preview', params=q, timeout=60).json()
+    flagged = review['needs_review'] + review['hard']
+    tried = mgr.post(a.api + '/api/standby/v1/admin/decisions', json={
+        'decision_id': str(uuid.uuid4()), 'node_id': node, 'station_code': f'SB-{sfx}', 'action': 'apply',
+        'event_ids': review['needs_review'], 'note': 'DEV drill: try to apply flagged events',
+        'manifest_sha256': mgr.get(a.api + '/api/standby/v1/admin/preview',
+                                   params={**q, 'event_ids': ','.join(review['needs_review'])}, timeout=60).json()['manifest_sha256']},
+        timeout=120).json() if review['needs_review'] else {'results': []}
+    left = mgr.get(a.api + '/api/standby/v1/admin/preview', params={**q, 'action': 'discard'}, timeout=60).json()
+    disc = mgr.post(a.api + '/api/standby/v1/admin/decisions', json={
+        'decision_id': str(uuid.uuid4()), 'node_id': node, 'station_code': f'SB-{sfx}', 'action': 'discard',
+        'event_ids': left['event_ids'], 'manifest_sha256': left['manifest_sha256'],
+        'note': 'reviewed with supervisor: duplicate of online work'}, timeout=120) if left['event_ids'] else None
+    log('decision.flagged_reviewed_then_discarded', len(flagged) >= 1 and (disc is None or disc.status_code == 200),
+        flagged=[(e['event_type'], e['review'] + e['live']) for e in review['events']],
+        apply_attempt=sorted({x['state'] + ':' + x['reason_code'][:40] for x in tried['results']}),
+        discarded=len(left['event_ids']))
     good = int(psql(pg, f"SELECT COALESCE(sum(good_qty),0) FROM work_sessions WHERE station_id={st_id} AND device_uuid='STANDBY:{node}'") or 0)
-    n_sessions = int(psql(pg, f"SELECT count(*) FROM work_sessions WHERE station_id={st_id} AND device_uuid='STANDBY:{node}'"))
+    n_sessions = int(psql(pg, standby_rows))
     up4 = sb.post('/standby/v1/sync/upload', {}).json()
     good2 = int(psql(pg, f"SELECT COALESCE(sum(good_qty),0) FROM work_sessions WHERE station_id={st_id} AND device_uuid='STANDBY:{node}'") or 0)
     log('import.no_double_count', good == 7 and good2 == good and n_sessions == 1 + len(acked),
         good_qty=good, after_reupload=good2, sessions=n_sessions, expected_sessions=1 + len(acked), reupload=up4)
+    led = sb.post('/standby/v1/sync/ledger', {}).json()
+    sync = sb.get('/standby/v1/status')['sync']
+    log('node.learns_official_state_from_ledger', led.get('ok') and 'APPLIED' in sync and 'STAGED' not in sync,
+        sync={k: v['count'] for k, v in sync.items()})
 
-    # ------------------------------------------- handback (approved, never automatic)
+    # ------------------------------------------- handback (frozen mark, second person, never automatic)
     r = sb.post('/standby/v1/handback/request', {'station_code': f'SB-{sfx}', 'actor': sup})
     hid = r.json().get('handback_id')
-    log('handback.requested', r.status_code == 200 and hid, http=r.status_code, body=r.json())
-    r = sb.post('/standby/v1/events', {'event_id': str(uuid.uuid4()), 'event_type': 'START', 'station_code': f'SB-{sfx}',
-                                        'employee_qr': emp(3), 'operation_qr': f'WF|OPID|{op_a}', 'source': 'MANUAL'})
-    log('handback.no_writes_after_request', r.status_code == 409)
-    r = adm.post(a.api + f'/api/standby/v1/admin/handbacks/{hid}/approve', json={}, timeout=30)
-    log('handback.refused_until_quarantine_resolved', r.status_code == 409 and 'QUARANTINED' in r.text, msg=r.json().get('message'))
+    log('handback.requested_at_frozen_mark', r.status_code == 200 and hid, http=r.status_code, body=r.json())
+    r = sups.post(a.api + f'/api/standby/v1/admin/handbacks/{hid}/approve', json={}, timeout=30)
+    log('handback.activator_cannot_approve', r.status_code == 403, http=r.status_code)
     poll = sb.post('/standby/v1/handback/poll', {'station_code': f'SB-{sfx}'}).json()
     log('handback.no_auto_failback', poll.get('state') == 'PENDING' and sb.get(f'/standby/v1/mode?station_code=SB-{sfx}')['mode'] == 'HANDBACK_REQUESTED')
-    q = adm.get(a.api + f'/api/standby/v1/admin/quarantine?node_id={node}', timeout=10).json()['items']
-    applied_try = adm.post(a.api + f"/api/standby/v1/admin/events/{q[0]['event_id']}/resolve",
-                           json={'action': 'apply', 'note': 'try: worker 4 had an online session'}, timeout=30) if q else None
-    for item in adm.get(a.api + f'/api/standby/v1/admin/quarantine?node_id={node}', timeout=10).json()['items']:
-        adm.post(a.api + f"/api/standby/v1/admin/events/{item['event_id']}/resolve",
-                 json={'action': 'discard', 'note': 'reviewed with supervisor: duplicate of online work'}, timeout=30)
-    log('quarantine.partition_conflict_reviewed', len(q) >= 1 and (applied_try is None or applied_try.status_code in (200, 409)),
-        quarantined=[(x['event_type'], x['reason_code']) for x in q], apply_attempt=applied_try.status_code if applied_try is not None else None)
-    r = adm.post(a.api + f'/api/standby/v1/admin/handbacks/{hid}/approve', json={'note': 'DEV drill reconciled'}, timeout=30)
-    log('handback.approved_by_admin', r.status_code == 200 and r.json().get('grant_revoked'), http=r.status_code)
+    r = mgr.post(a.api + f'/api/standby/v1/admin/handbacks/{hid}/approve', json={'note': 'DEV drill reconciled'}, timeout=30)
+    log('handback.approved_by_second_person', r.status_code == 200 and r.json().get('grant_revoked'), http=r.status_code,
+        msg=r.json().get('message'))
     poll = sb.post('/standby/v1/handback/poll', {'station_code': f'SB-{sfx}'}).json()
     mode = sb.get(f'/standby/v1/mode?station_code=SB-{sfx}')['mode']
     log('handback.signed_receipt_back_to_normal', poll.get('state') == 'APPROVED' and mode == 'NORMAL', poll=poll, mode=mode)
     r = sb.post('/standby/v1/events', {'event_id': str(uuid.uuid4()), 'event_type': 'START', 'station_code': f'SB-{sfx}',
                                         'employee_qr': emp(3), 'operation_qr': f'WF|OPID|{op_a}', 'source': 'MANUAL'})
     log('handback.normal_again_no_standby_writes', r.status_code == 409 and r.json()['code'] == 'STANDBY_NOT_ACTIVE')
+    audit = psql(pg, f"SELECT action||':'||count(*) FROM standby_audit WHERE node_id='{node}' GROUP BY action ORDER BY 1").split()
+    log('audit.server_side_trail', any(x.startswith('DECISION_APPLY') for x in audit) and any(x.startswith('HANDBACK_APPROVED') for x in audit),
+        audit=audit)
     sb.stop()
     (out / 'evidence.json').write_text(json.dumps(EVIDENCE, ensure_ascii=False, indent=1, default=str))
     print(f'SUMMARY {len(EVIDENCE) - len(FAILS)}/{len(EVIDENCE)} passed; fails={FAILS}')
