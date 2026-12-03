@@ -127,10 +127,10 @@ Cần đúng 1 file adapter (không sửa kịch bản):
 | Luồng confirmed. Gồm: chỉ GET ở chế độ thường; `STANDBY_NOT_ACTIVE`; `MAIN_REACHABLE` chặn bật; lost-ACK kiosk → `duplicate`; khác hash → `IDEMPOTENCY_PAYLOAD_CONFLICT`; import mất ACK sau commit rồi gửi lại → **1 phiên**, good=5; **timestamp gốc** (sai lệch < 1 s, import trễ ≥ 3 s); reconcile khớp; **không tự failback**; handback chặn ghi; người duyệt thứ hai approve → receipt ký → NORMAL | PASS |
 | Partition (admin override khi Main còn sống) → `PROVISIONAL_ONLY` → QUARANTINED, không tạo phiên; approve bị **409** cho tới khi resolve/discard | PASS |
 | Lost-ACK web START (đã commit) rồi nhập lại trong Emergency → **không đếm đôi** | PASS |
-| Lost-ACK đó phải đưa ra review được | **XFAIL**, xem F2 |
+| Lost-ACK đó phải đưa ra review được | XFAIL tại `e6d10fe`; nay thay bằng `r5` (fail thật, §10), xem F2 |
 | Sự kiện ghi **sau** khi grant bị thu hồi → `FENCED`; sự kiện trước thu hồi vẫn áp dụng (đúng thiết kế) | PASS |
 | QC hold thật trong snapshot ký → START bị `QC_HOLD` | PASS |
-| Người bật Emergency **không** được tự duyệt handback | **XFAIL**, xem F1 |
+| Người bật Emergency **không** được tự duyệt handback | XFAIL tại `e6d10fe`; nay thay bằng `r2a`–`r2c` (fail thật, §10), xem F1 |
 
 ### 9.3 Phát hiện (đã báo trên PR #83)
 - **F1 (trung bình), bốn mắt:**
@@ -170,6 +170,80 @@ ADR-002 **không có bước staging/apply thủ công**: `CONFIRMED_LOCAL` có 
 
 Việc chọn áp dụng ngay `CONFIRMED_LOCAL` (thay cho "duyệt trước khi áp" của #81) là **quyết định của owner/admin**, cần ghi nhận khi duyệt ADR-002.
 
-## 10. Còn pending
-- **Bench phần cứng/VM DEV:** E-11 (rút điện), ENOSPC thật, camera/USB HID trên trình duyệt kiosk. Chưa chạy, vì không có thiết bị DEV trong lane này.
-- **Không** nghiệm thu vật lý; không chạm laptop xưởng hay production.
+## 10. Regression cho các fix PR #83 (task Dell dt_a8161d8789114bfe)
+File: `tests/integration/test_standby_regress_qa_pg.py`.
+- **Không xfail.** Trên `446b2c9` (trước fix) các test phải **FAIL**, đó là bằng chứng test bắt được lỗi.
+- **Không hardcode route duyệt lô:** route được dò trong `app/mesflow/web/standby.py`. Chưa có route thì test fail với `NOT_IMPLEMENTED`. Có route mà QA chưa bind thì fail với `QA BINDING PENDING`. Không bao giờ skip.
+
+| Test | Yêu cầu | Nguồn |
+| --- | --- | --- |
+| `r1` | mọi sự kiện Emergency vào staging; không có `work_sessions` trước khi người duyệt | auto-apply (§9.4) |
+| `r2a` | người kích hoạt không tự duyệt handback; người khác duyệt được (handback rỗng, nên lý do từ chối chỉ có thể là SoD) | F1 |
+| `r2b` | người kích hoạt không tự resolve sự kiện quarantine | F1 |
+| `r2c` | người kích hoạt không tự duyệt lô | F1 |
+| `r3` | duyệt lô gắn với manifest; có sự kiện mới sau khi đọc manifest → 409, không áp dụng gì | manifest |
+| `r4` | duyệt lô lặp lại cùng `request_id` (mất ACK) → 1 phiên | idempotency |
+| `r5` | conflict trùng START (mất ACK web) resolve được; sau đó handback duyệt được | F2 |
+| `r6` | `DRAINING` đóng băng high-water mark khi có 4 luồng ghi đồng thời; không ACK nào vượt HWM | L06 |
+| `r7` | yêu cầu handback mất ACK → gửi lại trả **cùng** handback/HWM; trong lúc đó không ghi mới | L06, mất ACK |
+| `r8` | không tự failback cho tới khi có receipt duyệt (guard, kỳ vọng pass cả trước fix) | L06 |
+| default OFF | `test_standby_surface_default_off_and_writes_nothing` tự dò **mọi** route mới | §3 |
+
+**Kết quả trước fix** (Dell `446b2c9` + harness, nhánh `qa/standby-regress-446b2c9` @ `b974ca8`, **CI run 47137200605**: failure như kỳ vọng):
+- Integration 763 passed, **9 failed**, 23 skipped. Unit/static/behavior pass. Playwright không chạy vì stage integration fail trước.
+- 9 test fail đúng lý do:
+  - `r1`: 2 sự kiện `APPLIED`, phiên đã tạo không cần duyệt.
+  - `r2a`: activator duyệt handback → 200 (`approved_by: admin`).
+  - `r2b`: activator resolve → 200 `DISCARDED`.
+  - `r2c`/`r3`/`r4`: `NOT_IMPLEMENTED` (chưa có route duyệt lô).
+  - `r5`: resolve → 409 `only QUARANTINED … (state=RETRY)`.
+  - `r6`: `mode=HANDBACK_REQUESTED`, không phải `DRAINING`.
+  - `r7`: sau khi mất ACK yêu cầu handback, node **vẫn nhận ghi** (DID NOT RAISE).
+- **Pass:** `r8` (guard), test migration 0063→0064, 5 test e2e §9.2.
+
+**Phân tách nhiệm vụ "người capture":** node hiện không ghi user capture (chỉ `activated_by`). Khi fix thêm trường này, QA bind thêm kiểm `approver ≠ captured_by`.
+
+**L07** (`UNKNOWN_PRIOR_OUTCOME` theo cửa sổ thời gian) **không** nằm trong danh sách fix của Dell. Vẫn là XFAIL độ lệch (§9.1) và cần owner chấp nhận hoặc yêu cầu.
+
+## 11. Review read-only PR #73 và thứ tự migration 0063 → 0064
+- **#73** (`agent/claude/kiosk-details-20261203`, head `6262423`): migration `0063_kiosk_device_details`, `down_revision 0062`. CI xanh (run 47078471162, 47078482030).
+- **#83 xếp chồng trên #73:** `0064_local_standby.down_revision = 0063_kiosk_device_details`. Toàn bộ commit của #73 nằm trong #83, base vẫn là `main`. Merge #83 trước sẽ kéo theo #73 chưa được duyệt. **Thứ tự bắt buộc: #73 → rebase #83 → #83.** Nếu #73 squash-merge, #83 cần rebase để bỏ các commit trùng.
+- **Tương thích:** `446b2c9` đổi test migration của #73 từ `upgrade head` sang `upgrade 0063_kiosk_device_details`. Nếu thiếu thay đổi này thì `head` = 0064 làm test của #73 fail (run 47104169848 trên `269ce8b`). Sau khi #73 merge một mình, test vẫn đúng.
+- **Test mới của QA** `tests/integration/test_standby_migration_order_qa_pg.py` (DB scratch):
+  - 0063 → 0064 chỉ thêm đúng 5 bảng `standby_*`;
+  - không đổi cột hay hàng của `kiosk_identities` (#73);
+  - downgrade về 0063 là nghịch đảo chính xác; upgrade lại được; chỉ có **một head**.
+- **Lưu ý:** downgrade 0064 `DROP TABLE` toàn bộ dữ liệu standby (ledger import, handback). Chỉ được downgrade khi đã handback và xuất ledger. Nên ghi vào runbook rollback.
+
+## 12. Checklist bench laptop Ubuntu (DEV) — **CHƯA CHẠY**, không claim phần cứng
+Chỉ laptop/VM **DEV**, Main **DEV**, dữ liệu tổng hợp. Ghi commit SHA, phiên bản gói, model máy (không ghi IP/hostname/MAC/serial vào Git).
+
+**A. systemd** (`standby/packaging/mesflow-standby.service`)
+- [ ] `systemd-analyze verify` sạch; `systemd-analyze security mesflow-standby` ghi điểm (kỳ vọng `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths` chỉ `/var/lib` + `/var/backups`).
+- [ ] Unit chạy bằng `User=mesflow-standby` (không phải user kiosk autologin); thư mục state `0700`; file token node `0600`.
+- [ ] `ss -ltnp` chỉ thấy `127.0.0.1:8765` (không bind LAN); `config verify` từ chối `bind_host` khác loopback.
+- [ ] `ExecStartPre=verify` fail (config sai, key lạ) → unit **không** start và log lý do; `Restart=on-failure` không vòng lặp quá nhanh.
+- [ ] `systemctl kill -s KILL` khi đang ghi → tự khởi động lại, **mode Emergency giữ nguyên** (không failback), `integrity_check` ok.
+- [ ] Reboot khi `DRAINING` → vẫn `DRAINING`, không nhận ghi mới.
+- [ ] Không có timer/cron/path unit nào khác chạm thư mục standby (liên quan S-4).
+
+**B. Camera / USB HID trên trình duyệt kiosk**
+- [ ] Máy quét USB HID (bàn phím ảo): START/FINISH; quét nhanh 2 lần cùng mã → 1 sự kiện (`duplicate`).
+- [ ] Camera (`getUserMedia` trên `http://127.0.0.1` là secure context): cấp quyền một lần, reload tab, cấp lại; từ chối quyền → vẫn dùng được USB HID.
+- [ ] Rút/cắm lại máy quét giữa ca; đổi cổng USB.
+- [ ] Banner "dữ liệu tạm / Emergency" luôn hiển thị; tab NORMAL không có nút ghi.
+
+**C. ENOSPC thật** (ngoài `RLIMIT_FSIZE` của CI)
+- [ ] Loop fs 8–16 MB (`fallocate` + `mkfs.ext4` + `mount`) làm `data_dir` của **instance DEV riêng**; lấp đầy bằng file đệm.
+- [ ] Ghi → `507 JOURNAL_READ_ONLY`, **không** ACK giả; các ACK trước còn đủ sau khi remount.
+- [ ] Xóa đệm → ghi lại được, `seq` liên tục, `integrity_check` ok. Ghi nhận mã lỗi (`DISK_FULL_READONLY` hay `STORAGE_ERROR`, F4).
+
+**D. Mất điện** (E-11)
+- [ ] 10 lần rút AC **và** pin khi có luồng ghi liên tục (script quét giả lập); 10 lần hard-reset VM.
+- [ ] Sau mỗi lần: `integrity_check`; mọi sự kiện đã ACK có trong journal; `seq` không tái dùng; sự kiện không được ACK thì hoặc có hoặc không, **không** nửa vời.
+- [ ] Kiểm tra cache ghi của đĩa (`hdparm -W` chỉ đọc) và ghi nhận. `synchronous=FULL` không bảo vệ nếu đĩa nói dối về flush.
+
+**E. Luồng đầy đủ:** Emergency → import (staging) → manifest → duyệt bởi người thứ hai → `DRAINING` → handback → receipt → NORMAL. Biên bản: số sự kiện, conflict, discard, chênh lệch.
+
+## 13. Còn pending
+- **Bench phần cứng/VM DEV** (§12): chưa chạy, vì lane này không có thiết bị DEV. **Không** có nghiệm thu vật lý; không chạm laptop xưởng hay production.
