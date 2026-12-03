@@ -85,41 +85,81 @@ def test_origin_environment_is_labelled_not_guessed(value, expected):
     assert kd.classify_origin(value) == expected
 
 
-def test_from_heartbeat_reads_only_contract_fields_and_never_secrets():
-    body = {
-        'ip': '192.168.1.40', 'uptime_seconds': 3600, 'wifi_rssi': -61,
-        'wifi_password': 'hunter2', 'kiosk_token': 'leak', 'device_secret': 'leak',
-        'details': {'v': 1, 'wifi_ssid': 'Xuong', 'mac': '84:c7:bb:79:39:6c', 'local_ip': '192.168.1.41',
-                    'server_origin': 'https://mes.example.vn', 'reset_count': 12,
-                    'wifi_password': 'hunter2', 'token': 'leak'},
-    }
-    out = kd.from_heartbeat(body)
+# The exact flat v1 body ESP #64 (fcac838) builds in addHeartbeatDeviceDetails().
+ESP64_V1 = {
+    'device_uuid': 'ESP-UNIT-1', 'device_id': 'ESP32-KIOSK-396C', 'ip': '192.168.1.41', 'wifi_rssi': -61,
+    'uptime_seconds': 3600, 'boot_id': 'ab12', 'boot_reason': 1,
+    'device_details_version': 1, 'wifi_ssid': 'Xưởng 2', 'mac_address': '84:C7:BB:79:39:6C',
+    'server_origin': 'https://mes.example.vn', 'boot_count': 4_294_967_295, 'reset_reason': 'TASK-WDT',
+    'abnormal_boot_streak': 3,
+}
+
+
+def test_from_heartbeat_matches_esp64_flat_v1_and_never_reads_secrets():
+    body = {**ESP64_V1, 'wifi_password': 'hunter2', 'kiosk_token': 'leak', 'device_secret': 'leak', 'psk': 'leak'}
+    out = kd.from_heartbeat(body, 'ESP-UNIT-1')
     assert out == {
-        'details_schema_version': 1, 'wifi_ssid': 'Xuong', 'reported_mac': '84:C7:BB:79:39:6C',
+        'details_schema_version': 1, 'wifi_ssid': 'Xưởng 2', 'reported_mac': '84:C7:BB:79:39:6C',
         'reported_local_ip': '192.168.1.41', 'reported_server_origin': 'https://mes.example.vn',
-        'reset_count': 12, 'uptime_seconds': 3600, 'wifi_rssi': -61,
+        'boot_count': 4_294_967_295, 'reset_reason': 'TASK-WDT', 'abnormal_boot_streak': 3,
+        'uptime_seconds': 3600, 'wifi_rssi': -61, 'uuid_mismatch': False,
     }
     assert 'hunter2' not in repr(out) and 'leak' not in repr(out)
 
 
-def test_from_heartbeat_legacy_body_falls_back_to_top_level_ip_only():
-    out = kd.from_heartbeat({'ip': '10.1.2.3', 'wifi_rssi': -70})
-    assert out['reported_local_ip'] == '10.1.2.3' and out['wifi_rssi'] == -70
-    assert out['details_schema_version'] is None and out['wifi_ssid'] is None and out['reported_mac'] is None
-    assert out['reported_server_origin'] is None and out['reset_count'] is None
+def test_legacy_firmware_without_version_keeps_only_base_fields():
+    legacy = {k: v for k, v in ESP64_V1.items() if k != 'device_details_version'}
+    out = kd.from_heartbeat(legacy, 'ESP-UNIT-1')
+    assert out['reported_local_ip'] == '192.168.1.41' and out['wifi_rssi'] == -61 and out['uptime_seconds'] == 3600
+    for key in ('details_schema_version', 'wifi_ssid', 'reported_mac', 'reported_server_origin', 'boot_count',
+                'reset_reason', 'abnormal_boot_streak'):
+        assert out[key] is None, key
 
 
-@pytest.mark.parametrize('details', [{'wifi_ssid': 'x'}, {'v': 0, 'wifi_ssid': 'x'}, {'v': 'abc', 'wifi_ssid': 'x'},
-                                     {'v': True, 'wifi_ssid': 'x'}, 'not-a-dict', ['v', 1]])
-def test_details_object_without_valid_version_is_ignored(details):
-    out = kd.from_heartbeat({'details': details})
-    assert out['wifi_ssid'] is None and out['details_schema_version'] is None
+def test_nested_details_object_is_not_a_supported_form():
+    # Only the flat v1 form exists in firmware; a nested object is ignored.
+    out = kd.from_heartbeat({'details': {'v': 1, 'wifi_ssid': 'x', 'mac': '84:C7:BB:79:39:6C'}}, 'ESP-UNIT-1')
+    assert out['wifi_ssid'] is None and out['reported_mac'] is None and out['details_schema_version'] is None
 
 
-@pytest.mark.parametrize('field,value', [('reset_count', -1), ('reset_count', 10**12), ('reset_count', True),
-                                         ('reset_count', '1e9'), ('reset_count', 1.5)])
-def test_reset_count_bounds(field, value):
-    assert kd.from_heartbeat({'details': {'v': 1, field: value}})['reset_count'] is None
+@pytest.mark.parametrize('version', [0, -1, 'abc', True, None, 1.5, 40000])
+def test_invalid_details_version_drops_all_v1_fields(version):
+    out = kd.from_heartbeat({**ESP64_V1, 'device_details_version': version}, 'ESP-UNIT-1')
+    assert out['wifi_ssid'] is None and out['details_schema_version'] is None and out['boot_count'] is None
+
+
+def test_body_naming_another_kiosk_gets_no_device_details():
+    out = kd.from_heartbeat({**ESP64_V1, 'device_uuid': 'SOMEONE-ELSE'}, 'ESP-UNIT-1')
+    assert out['uuid_mismatch'] is True
+    for key in ('details_schema_version', 'wifi_ssid', 'reported_mac', 'reported_local_ip', 'reported_server_origin',
+                'boot_count', 'reset_reason', 'abnormal_boot_streak'):
+        assert out[key] is None, key
+    # Missing device_uuid in the body is fine: the token already names the kiosk.
+    no_uuid = {k: v for k, v in ESP64_V1.items() if k != 'device_uuid'}
+    assert kd.from_heartbeat(no_uuid, 'ESP-UNIT-1')['wifi_ssid'] == 'Xưởng 2'
+
+
+@pytest.mark.parametrize('value', [-1, 4_294_967_296, True, '1e9', 1.5, 'x'])
+def test_boot_count_bounds(value):
+    assert kd.from_heartbeat({**ESP64_V1, 'boot_count': value}, 'ESP-UNIT-1')['boot_count'] is None
+
+
+@pytest.mark.parametrize('value', ['poweron', 'REBOOT', '', 3, '<script>', 'PANIC ', None])
+def test_reset_reason_is_limited_to_the_firmware_enum(value):
+    assert kd.from_heartbeat({**ESP64_V1, 'reset_reason': value}, 'ESP-UNIT-1')['reset_reason'] is None
+
+
+@pytest.mark.parametrize('value,expected', [(0, 0), (255, 255), (256, None), (-1, None), (True, None)])
+def test_abnormal_boot_streak_is_uint8(value, expected):
+    assert kd.from_heartbeat({**ESP64_V1, 'abnormal_boot_streak': value}, 'ESP-UNIT-1')['abnormal_boot_streak'] == expected
+
+
+@pytest.mark.parametrize('ssid,expected', [
+    ('"quoted"\'ssid', '"quoted"\'ssid'), ('<img src=x onerror=alert(1)>', '<img src=x onerror=alert(1)>'),
+    ('???', '???'), ('a\nb', None), ('x' * 40, None),
+])
+def test_hostile_ssid_from_firmware(ssid, expected):
+    assert kd.from_heartbeat({**ESP64_V1, 'wifi_ssid': ssid}, 'ESP-UNIT-1')['wifi_ssid'] == expected
 
 
 @pytest.mark.parametrize('rssi,expected', [(-55, -55), (0, 0), (-127, -127), (5, None), (-200, None), ('x', None), (True, None)])
@@ -202,8 +242,8 @@ def wired(monkeypatch):
 
 
 BODY = {'device_uuid': 'ESP-UNIT-1', 'ui_state': 'READY', 'ip': '192.168.1.9', 'wifi_rssi': -58,
-        'firmware_version': '9.9.9', 'details': {'v': 1, 'wifi_ssid': '<img src=x onerror=alert(1)>',
-                                                 'mac': '84:C7:BB:79:39:6C', 'server_origin': 'https://mes.example.vn'}}
+        'firmware_version': '9.9.9', 'device_details_version': 1, 'wifi_ssid': '<img src=x onerror=alert(1)>',
+        'mac_address': '84:C7:BB:79:39:6C', 'server_origin': 'https://mes.example.vn', 'reset_reason': 'PANIC'}
 
 
 @pytest.mark.parametrize('headers', [{}, {'X-Kiosk-Token': ''}, {'X-Kiosk-Token': 'wrong'},
@@ -229,7 +269,21 @@ def test_station_heartbeat_with_token_persists_validated_details(wired):
     assert details['wifi_ssid'] == '<img src=x onerror=alert(1)>'
     assert details['reported_mac'] == '84:C7:BB:79:39:6C' and details['reported_local_ip'] == '192.168.1.9'
     assert details['reported_server_origin'] == 'https://mes.example.vn'
-    assert details['observed_server_origin'] == 'https://mes.example.vn'
+    assert details['observed_server_origin'] == 'https://mes.example.vn' and details['reset_reason'] == 'PANIC'
+    assert 'uuid_mismatch' not in details
+
+
+def test_station_heartbeat_body_naming_another_kiosk_stores_no_details(wired):
+    # The token proves ESP-UNIT-1 (identity mocked from the header path); the
+    # body claims another device_uuid, so no device detail may be stored.
+    client, rec = wired
+    r = client.post('/api/station/heartbeat', json={**BODY, 'device_uuid': 'OTHER-KIOSK'},
+                    headers={'X-Kiosk-Token': TOKEN, 'X-Device-UUID': 'ESP-UNIT-1'})
+    assert r.status_code == 200 and r.get_json()['details_verified'] is True
+    [(kind, device, _mapped, details)] = rec.calls
+    assert kind == 'heartbeat' and device == 'ESP-UNIT-1'
+    for key in ('wifi_ssid', 'reported_mac', 'reported_local_ip', 'reported_server_origin', 'reset_reason'):
+        assert details[key] is None, key
 
 
 @pytest.mark.parametrize('headers', [{}, {'X-Kiosk-Token': 'wrong'}])
@@ -266,19 +320,38 @@ def test_overview_stays_role_gated_and_no_new_public_route():
     repo = (ROOT / 'app/mesflow/db/repositories/execution.py').read_text(encoding='utf-8')
     overview = repo[repo.index('def management_overview'):repo.index('ENROLL_PENDING_CAP')]
     for column in ('wifi_ssid', 'reported_mac', 'reported_local_ip', 'reported_server_origin', 'observed_server_origin',
-                   'reset_count', 'details_verified_at', 'last_unverified_heartbeat_at'):
+                   'boot_count', 'reset_reason', 'abnormal_boot_streak', 'details_verified_at',
+                   'last_unverified_heartbeat_at', 'usb_provision_mac'):
         assert f'ki.{column}' in overview
     assert 'ki.token_hash' not in overview
 
 
+def test_migration_graph_has_one_head_and_0062_follows_0061():
+    # Alembic's own resolver over the real versions directory, not a
+    # hand-parsed guess: exactly one head, and 0062 sits on 0061 (#74) which
+    # sits on 0060 (#70).
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    config = Config()
+    config.set_main_option('script_location', str(ROOT / 'app/migrations'))
+    script = ScriptDirectory.from_config(config)
+    assert script.get_heads() == ['0062_kiosk_device_details']
+    assert script.get_revision('0062_kiosk_device_details').down_revision == '0061_kiosk_inactive_no_token'
+    assert script.get_revision('0061_kiosk_inactive_no_token').down_revision == '0060_audit_login_failure_index'
+    chain = [rev.revision for rev in script.walk_revisions('base', 'heads')]
+    assert len(chain) == len(set(chain)) and chain[0] == '0062_kiosk_device_details'
+
+
 def test_migration_is_additive_bounded_and_stores_no_secret():
-    text = (ROOT / 'app/migrations/versions/0060_kiosk_device_details.py').read_text(encoding='utf-8')
-    assert 'down_revision = "0059_operation_legacy_qr_ascii_alias_index"' in text
-    assert 'octet_length(wifi_ssid) BETWEEN 1 AND 32' in text
-    assert 'NOT NULL' not in text and 'DEFAULT' not in text.upper()
     import re
+    text = (ROOT / 'app/migrations/versions/0062_kiosk_device_details.py').read_text(encoding='utf-8')
+    assert 'octet_length(wifi_ssid) BETWEEN 1 AND 32' in text
+    assert 'boot_count BETWEEN 0 AND 4294967295' in text and 'abnormal_boot_streak BETWEEN 0 AND 255' in text
+    for reason in kd.RESET_REASONS:
+        assert f"'{reason}'" in text
+    assert 'NOT NULL' not in text and 'DEFAULT' not in text.upper()
     names = re.findall(r'^\s*\("([a-z_]+)",', text, re.M)
-    assert len(names) == 9
+    assert len(names) == 11
     for secret in ('password', 'token', 'secret', 'psk'):
         assert not any(secret in n for n in names)
 

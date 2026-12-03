@@ -1,4 +1,4 @@
-"""Kiosk device details reported by authenticated heartbeats.
+"""Kiosk device details reported by authenticated heartbeats (ESP #64 v1).
 
 Additive and nullable: existing rows keep NULL ("Không rõ" in the UI) until
 their kiosk sends an authenticated heartbeat, and old application code that
@@ -11,8 +11,11 @@ Reused, not duplicated: firmware_version/build, uptime_seconds, boot_reason
 """
 from alembic import op
 
-revision = "0060_kiosk_device_details"
-down_revision = "0059_operation_legacy_qr_ascii_alias_index"
+revision = "0062_kiosk_device_details"
+# Parent chosen from the real graph: 0059 -> 0060_audit_login_failure_index
+# (#70) -> 0061_kiosk_inactive_no_token (#74), both on the kiosk-trust
+# integration branch (#75). One head; see test_kiosk_device_details_unit.
+down_revision = "0061_kiosk_inactive_no_token"
 branch_labels = None
 depends_on = None
 
@@ -23,7 +26,10 @@ _COLUMNS = (
     ("reported_local_ip", "TEXT NULL CHECK (char_length(reported_local_ip) <= 45)"),
     ("reported_server_origin", "TEXT NULL CHECK (char_length(reported_server_origin) <= 200)"),
     ("observed_server_origin", "TEXT NULL CHECK (char_length(observed_server_origin) <= 200)"),
-    ("reset_count", "INTEGER NULL CHECK (reset_count >= 0)"),
+    ("boot_count", "BIGINT NULL CHECK (boot_count BETWEEN 0 AND 4294967295)"),
+    ("reset_reason", "TEXT NULL CHECK (reset_reason IN ('POWERON','EXT-PIN','SW','PANIC','INT-WDT','TASK-WDT',"
+                     "'OTHER-WDT','DEEPSLEEP','BROWNOUT','SDIO','UNKNOWN'))"),
+    ("abnormal_boot_streak", "SMALLINT NULL CHECK (abnormal_boot_streak BETWEEN 0 AND 255)"),
     # Last heartbeat that proved the kiosk token. Freshness of every value above.
     ("details_verified_at", "TIMESTAMPTZ NULL"),
     # Last heartbeat for this device_uuid WITHOUT a valid token. Written at most

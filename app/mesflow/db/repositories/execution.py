@@ -286,7 +286,7 @@ class KioskRepository:
     _HB_IDENTITY_FIELDS=('firmware_version','firmware_build','hardware_model','hardware_profile','firmware_artifact_id',
                          'ota_capable','boot_id','uptime_seconds','boot_reason')
     _HB_DETAIL_FIELDS=('details_schema_version','wifi_ssid','reported_mac','reported_local_ip','reported_server_origin',
-                       'observed_server_origin','reset_count')
+                       'observed_server_origin','boot_count','reset_reason','abnormal_boot_streak')
 
     @staticmethod
     def token_matches(token_hash:Any,token:Any)->bool:
@@ -419,7 +419,8 @@ class KioskRepository:
           COALESCE(ki.status='PENDING' AND ki.enroll_approved_until>CURRENT_TIMESTAMP,FALSE) enrollment_window_open,
           ki.last_sequence_received,ki.duplicate_replay_count,ki.last_generation_id,
           ki.firmware_build,ki.uptime_seconds,ki.boot_reason,ki.details_schema_version,ki.wifi_ssid,ki.reported_mac,ki.reported_local_ip,
-          ki.reported_server_origin,ki.observed_server_origin,ki.reset_count,ki.details_verified_at,ki.last_unverified_heartbeat_at,
+          ki.reported_server_origin,ki.observed_server_origin,ki.boot_count,ki.reset_reason,ki.abnormal_boot_streak,
+          ki.details_verified_at,ki.last_unverified_heartbeat_at,NULLIF(ki.usb_provision_mac,'') usb_provision_mac,
           CURRENT_TIMESTAMP server_now,
           s.code station_code,s.name station_name,s.workshop,s.production_line,
           ks.ui_state,ks.health_state,ks.queue_size,ks.wifi_rssi,ks.free_heap,ks.last_error,ks.last_heartbeat_at,

@@ -1,26 +1,30 @@
-"""Kiosk device details reported in the heartbeat (contract v1).
+"""Kiosk device details reported in the heartbeat (ESP #64, contract v1).
 
 Everything here is pure: it turns an untrusted heartbeat body into a small,
 bounded dict of values that are safe to persist, and it never invents a value.
 A field that is missing or fails validation becomes ``None`` and the UI shows
-"Không rõ". The caller decides whether the heartbeat was authenticated; this
-module is only used on the authenticated path.
+"Không rõ". Only the authenticated heartbeat path calls this; even then the
+values are DEVICE-REPORTED and are never used for authorisation, binding or
+OTA decisions.
 
-Heartbeat contract (optional, additive; old firmware simply omits it)::
+Contract ``device_details_version: 1`` is FLAT (firmware PR
+hungtranbkit/mesflow-esp32-kiosk#64), every key optional::
 
-    "details": {
-      "v": 1,                      # schema version, required for the object
-      "wifi_ssid": "Xuong-2",      # 1..32 bytes UTF-8, no control characters
-      "mac": "84:C7:BB:79:39:6C",  # station-interface MAC
-      "local_ip": "192.168.1.23",  # WiFi.localIP()
-      "server_origin": "https://mes.example.vn",  # configured SERVER_BASE origin
-      "reset_count": 12            # persistent boot counter
-    }
+    device_details_version  1
+    wifi_ssid               connected network only, <=32 bytes
+    mac_address             AA:BB:CC:DD:EE:FF (STA MAC)
+    device_uuid             must equal the authenticated identity
+    server_origin           scheme://host[:port] the request was sent to
+    boot_count              persistent boot counter, uint32
+    reset_reason            POWERON|EXT-PIN|SW|PANIC|INT-WDT|TASK-WDT|
+                            OTHER-WDT|DEEPSLEEP|BROWNOUT|SDIO|UNKNOWN
+    abnormal_boot_streak    uint8
 
-The top-level ``ip``, ``uptime_seconds``, ``boot_reason`` and ``wifi_rssi``
-fields that current firmware already sends are read as well. Secrets (Wi-Fi
-password, kiosk token, device secret) are never part of the contract and are
-never read from the body here.
+plus the keys every firmware already sends: ``ip``, ``wifi_rssi``,
+``uptime_seconds`` and ``boot_reason``. There is no nested form: firmware
+never shipped one. Older firmware without ``device_details_version`` still
+reports ``ip``/``wifi_rssi``/``uptime_seconds``; the v1 keys are then NULL.
+Secrets (Wi-Fi password, kiosk token, device secret) are never read here.
 """
 from __future__ import annotations
 
@@ -32,7 +36,9 @@ from urllib.parse import urlsplit
 DETAILS_SCHEMA_VERSION = 1
 SSID_MAX_BYTES = 32
 ORIGIN_MAX_LEN = 200
-MAX_RESET_COUNT = 1_000_000_000
+MAX_BOOT_COUNT = 4_294_967_295
+RESET_REASONS = frozenset({'POWERON', 'EXT-PIN', 'SW', 'PANIC', 'INT-WDT', 'TASK-WDT', 'OTHER-WDT',
+                           'DEEPSLEEP', 'BROWNOUT', 'SDIO', 'UNKNOWN'})
 MAX_UPTIME_SECONDS = 10 * 365 * 24 * 3600
 
 _MAC_RE = re.compile(r'^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$')
@@ -132,23 +138,35 @@ def classify_origin(value: str | None) -> str:
     return 'UNKNOWN'
 
 
-def from_heartbeat(body: dict[str, Any]) -> dict[str, Any]:
-    """Bounded, validated details from an authenticated heartbeat body."""
+def reset_reason(value: Any) -> str | None:
+    return value if isinstance(value, str) and value in RESET_REASONS else None
+
+
+def from_heartbeat(body: dict[str, Any], identity_uuid: str | None = None) -> dict[str, Any]:
+    """Bounded, validated details from an authenticated heartbeat body.
+
+    When the body names a ``device_uuid`` that is not the authenticated
+    identity, every v1 field is dropped (``uuid_mismatch`` is True): a token
+    proves which kiosk is talking, so a body claiming to be another kiosk is
+    not trusted for any device detail."""
     body = body if isinstance(body, dict) else {}
-    details = body.get('details')
-    details = details if isinstance(details, dict) else {}
-    version = bounded_int(details.get('v'), 1, 32767) if details else None
-    if version is None:
-        details = {}
+    version = bounded_int(body.get('device_details_version'), 1, 32767)
+    claimed = body.get('device_uuid') if version is not None else None
+    mismatch = bool(version is not None and identity_uuid and isinstance(claimed, str) and claimed.strip()
+                    and claimed.strip() != str(identity_uuid))
+    v1 = version is not None and not mismatch
     return {
-        'details_schema_version': version,
-        'wifi_ssid': ssid(details.get('wifi_ssid')),
-        'reported_mac': mac(details.get('mac')),
-        'reported_local_ip': local_ip(details.get('local_ip') if 'local_ip' in details else body.get('ip')),
-        'reported_server_origin': origin(details.get('server_origin')),
-        'reset_count': bounded_int(details.get('reset_count'), 0, MAX_RESET_COUNT),
+        'details_schema_version': version if v1 else None,
+        'wifi_ssid': ssid(body.get('wifi_ssid')) if v1 else None,
+        'reported_mac': mac(body.get('mac_address')) if v1 else None,
+        'reported_local_ip': local_ip(body.get('ip')) if not mismatch else None,
+        'reported_server_origin': origin(body.get('server_origin')) if v1 else None,
+        'boot_count': bounded_int(body.get('boot_count'), 0, MAX_BOOT_COUNT) if v1 else None,
+        'reset_reason': reset_reason(body.get('reset_reason')) if v1 else None,
+        'abnormal_boot_streak': bounded_int(body.get('abnormal_boot_streak'), 0, 255) if v1 else None,
         'uptime_seconds': bounded_int(body.get('uptime_seconds'), 0, MAX_UPTIME_SECONDS),
         'wifi_rssi': bounded_int(body.get('wifi_rssi'), -127, 0),
+        'uuid_mismatch': mismatch,
     }
 
 

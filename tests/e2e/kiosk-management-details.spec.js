@@ -15,11 +15,16 @@ const KIOSKS = [
     station_code: 'ST-01', station_name: 'Cắt', online: true, server_now: NOW, details_verified_at: FRESH,
     wifi_ssid: 'Xưởng 2', wifi_rssi: -58, reported_mac: '84:C7:BB:79:39:6C', reported_local_ip: '192.168.1.41',
     firmware_version: '7.1.0', firmware_build: '20261201.1', reported_server_origin: 'https://mes.example.vn', reported_server_env: 'PROD',
-    observed_server_origin: 'https://mes.example.vn', observed_server_env: 'PROD', uptime_seconds: 93784, reset_count: 12, boot_reason: '1' },
+    observed_server_origin: 'https://mes.example.vn', observed_server_env: 'PROD', uptime_seconds: 93784,
+    // New firmware (ESP #64 v1): enum reset_reason wins over the numeric boot_reason.
+    details_schema_version: 1, boot_count: 12, reset_reason: 'POWERON', boot_reason: '4', abnormal_boot_streak: 0,
+    usb_provision_mac: '84:C7:BB:79:39:6C', last_ip: '10.99.99.99' },
   { id: 2, device_uuid: 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb', display_number: 2, device_name: LONG_NAME, status: 'ACTIVE',
     station_code: 'ST-02', online: false, server_now: NOW, details_verified_at: STALE, wifi_ssid: EVIL_SSID, wifi_rssi: -84,
     reported_server_origin: 'http://192.168.1.10:8080', reported_server_env: 'DEV',
-    observed_server_origin: 'https://mes.example.vn', observed_server_env: 'PROD', boot_reason: '9' },
+    observed_server_origin: 'https://mes.example.vn', observed_server_env: 'PROD', boot_reason: '9',
+    // Legacy firmware (no device_details_version) but authenticated: numeric code shown; USB MAC differs.
+    reported_mac: '02:00:00:00:00:01', usb_provision_mac: '84:C7:BB:79:39:6C' },
   { id: 3, device_uuid: 'cccccccc-3333-4333-8333-cccccccccccc', display_number: 3, device_name: 'Máy cũ', status: 'ACTIVE',
     online: false, server_now: NOW, details_verified_at: null, last_unverified_heartbeat_at: FRESH,
     // Legacy values written before authentication existed: must NOT be shown as device facts.
@@ -59,13 +64,19 @@ for (const viewport of [{ name: 'desktop', width: 1366, height: 900 }, { name: '
       await expect(fresh.locator('.kd-chips')).toContainText('-58 dBm · Tốt');
       await fresh.locator('.kd summary').click();
       const d = fresh.locator('.kd');
-      await expect(row(d, 'MAC')).toHaveText('84:C7:BB:79:39:6C');
+      await expect(row(d, 'MAC \\(thiết bị báo\\)')).toHaveText('84:C7:BB:79:39:6C');
+      await expect(row(d, 'MAC đã xác minh qua USB')).toHaveText('84:C7:BB:79:39:6C');
       await expect(row(d, 'IP nội bộ')).toHaveText('192.168.1.41');
       await expect(row(d, 'Firmware')).toHaveText('7.1.0 · build 20261201.1');
       await expect(row(d, 'Trạm')).toHaveText('ST-01 — Cắt');
       await expect(row(d, 'Thời gian chạy')).toContainText('1 ngày 2 giờ');
-      await expect(row(d, 'Số lần khởi động lại')).toHaveText('12');
-      await expect(row(d, 'Lý do khởi động gần nhất')).toContainText('Cấp nguồn');
+      await expect(row(d, 'Số lần khởi động')).toHaveText('12');
+      await expect(row(d, 'Lý do khởi động gần nhất')).toHaveText('Cấp nguồn (POWERON)');
+      await expect(row(d, 'Khởi động bất thường liên tiếp')).toHaveText('0');
+      // Duplicate legacy card fields are gone; the only IP shown is the verified one.
+      await expect(fresh.locator('.kiosk-meta')).not.toContainText('IP:');
+      await expect(fresh.locator('.kiosk-meta')).not.toContainText('Wi-Fi:');
+      await expect(fresh).not.toContainText('10.99.99.99');
       await expect(row(d, 'Máy chủ cấu hình \\(kiosk khai báo\\)')).toContainText('https://mes.example.vn');
       await expect(row(d, 'Máy chủ cấu hình \\(kiosk khai báo\\)').locator('.kd-env')).toHaveText('PROD');
       await expect(d.locator('.kd-warn')).toHaveCount(0);
@@ -84,15 +95,19 @@ for (const viewport of [{ name: 'desktop', width: 1366, height: 900 }, { name: '
       await expect(row(stale.locator('.kd'), 'Tên máy')).toHaveText(LONG_NAME);
       await expect(stale.locator('.kd b', { hasText: 'XSS' })).toHaveCount(0);
       await expect(row(stale.locator('.kd'), 'Lý do khởi động gần nhất')).toContainText('Sụt áp');
+      await expect(row(stale.locator('.kd'), 'Lý do khởi động gần nhất')).toContainText('mã 9');
+      await expect(row(stale.locator('.kd'), 'MAC \\(thiết bị báo\\)')).toContainText('Khác MAC đã xác minh qua USB');
+      await expect(row(stale.locator('.kd'), 'Số lần khởi động')).toHaveText('Không rõ');
 
       // Unverified legacy kiosk: legacy values are not presented as device facts.
       const legacy = card(page, KIOSKS[2]);
       await expect(legacy.locator('.kd-fresh')).toHaveText('Chưa xác thực');
       await legacy.locator('.kd summary').click();
-      for (const label of ['MAC', 'Wi-Fi \\(SSID\\)', 'Tín hiệu Wi-Fi', 'IP nội bộ', 'Firmware', 'Số lần khởi động lại']) {
+      for (const label of ['MAC \\(thiết bị báo\\)', 'Wi-Fi \\(SSID\\)', 'Tín hiệu Wi-Fi', 'IP nội bộ', 'Firmware', 'Số lần khởi động']) {
         await expect(row(legacy.locator('.kd'), label)).toHaveText('Không rõ');
       }
       await expect(legacy.locator('.kd')).toContainText('Heartbeat chưa xác thực cuối');
+      await expect(legacy).not.toContainText('10.0.0.9');
       await expect(card(page, KIOSKS[3]).locator('.kd-fresh')).toHaveText('Chưa có dữ liệu');
       await expect(card(page, KIOSKS[4]).locator('.kd-fresh')).toHaveText('Mất kết nối');
 

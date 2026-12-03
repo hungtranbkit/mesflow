@@ -20,7 +20,9 @@
   const fmtTime=v=>{const d=time(v);if(!d)return null;try{return new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(d)}catch(_){return d.toISOString()}};
   const ago=s=>s<60?`${Math.round(s)} giây trước`:s<3600?`${Math.round(s/60)} phút trước`:s<86400?`${Math.round(s/3600)} giờ trước`:`${Math.round(s/86400)} ngày trước`;
   const duration=s=>{s=Math.max(0,Math.floor(Number(s)||0));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d} ngày ${h} giờ`:h?`${h} giờ ${m} phút`:`${m} phút`};
-  // esp_reset_reason_t (ESP-IDF). Unknown codes are shown as the raw code.
+  // reset_reason enum sent by ESP #64 v1, and the older numeric boot_reason
+  // (esp_reset_reason_t). Unknown codes are shown as sent, escaped.
+  const RESET_ENUM={'POWERON':'Cấp nguồn','EXT-PIN':'Chân reset ngoài','SW':'Phần mềm khởi động lại','PANIC':'Lỗi phần mềm (panic)','INT-WDT':'Watchdog ngắt','TASK-WDT':'Watchdog tác vụ','OTHER-WDT':'Watchdog','DEEPSLEEP':'Thức dậy từ deep sleep','BROWNOUT':'Sụt áp (brownout)','SDIO':'SDIO','UNKNOWN':'Không xác định'};
   const RESET={0:'Không xác định',1:'Cấp nguồn',2:'Chân reset ngoài',3:'Phần mềm khởi động lại',4:'Lỗi phần mềm (panic)',5:'Watchdog ngắt',6:'Watchdog tác vụ',7:'Watchdog',8:'Thức dậy từ deep sleep',9:'Sụt áp (brownout)',10:'SDIO',11:'USB',12:'JTAG',13:'eFuse',14:'Nhiễu nguồn',15:'CPU treo'};
 
   function serverNow(k){return time(k&&k.server_now)||new Date()}
@@ -58,7 +60,18 @@
     return '<span class="badge muted kd-env" title="Không xác định được môi trường">?</span>';
   }
   function originHtml(origin,env){return has(origin)?`<code class="kd-code">${esc(origin)}</code> ${envBadge(env)}`:UNKNOWN}
-  function resetReason(v){if(!has(v))return UNKNOWN;const n=Number(v);return Number.isInteger(n)&&RESET[n]?`${esc(RESET[n])} <span class="kd-note">(mã ${esc(n)})</span>`:esc(v)}
+  function resetReason(k){
+    const e=reported(k,k.reset_reason);
+    if(has(e))return RESET_ENUM[e]?`${esc(RESET_ENUM[e])} <span class="kd-note">(${esc(e)})</span>`:esc(e);
+    const v=reported(k,k.boot_reason);if(!has(v))return UNKNOWN;
+    const n=Number(v);return Number.isInteger(n)&&RESET[n]?`${esc(RESET[n])} <span class="kd-note">(mã ${esc(n)})</span>`:esc(v);
+  }
+  function macHtml(k){
+    const m=reported(k,k.reported_mac),usb=k.usb_provision_mac;
+    if(!has(m))return UNKNOWN;
+    const warn=has(usb)&&String(usb).toUpperCase()!==m?'<div class="kd-warn" role="note">Khác MAC đã xác minh qua USB — kiểm tra lại thiết bị.</div>':'';
+    return `<code class="kd-code">${esc(m)}</code>${warn}`;
+  }
   function stationText(k){return [k.station_code,k.station_name].filter(has).join(' — ')}
   function nameText(k){return has(k.device_name)?k.device_name:(has(k.display_number)?`Máy ${k.display_number}`:'')}
 
@@ -74,7 +87,8 @@
       ['Tên máy',val(nameText(k))],
       ['Trạm',val(stationText(k))],
       ['UUID',`<span class="kd-uuid"><small class="kd-code">${val(k.device_uuid)}</small>${has(k.device_uuid)?`<button type="button" class="btn mini kd-copy" data-kd-copy="${esc(k.device_uuid)}" aria-label="Sao chép UUID">Sao chép</button>`:''}</span>`],
-      ['MAC',has(reported(k,k.reported_mac))?`<code class="kd-code">${esc(k.reported_mac)}</code>`:UNKNOWN],
+      ['MAC (thiết bị báo)',macHtml(k)],
+      ...(has(k.usb_provision_mac)?[['MAC đã xác minh qua USB',`<code class="kd-code">${esc(k.usb_provision_mac)}</code>`]]:[]),
       ['Wi-Fi (SSID)',has(reported(k,k.wifi_ssid))?`<span class="kd-ssid">${esc(k.wifi_ssid)}</span>`:UNKNOWN],
       ['Tín hiệu Wi-Fi',rssiHtml(reported(k,k.wifi_rssi))],
       ['IP nội bộ',has(reported(k,k.reported_local_ip))?`<code class="kd-code">${esc(k.reported_local_ip)}</code>`:UNKNOWN],
@@ -82,8 +96,9 @@
       ['Máy chủ cấu hình (kiosk khai báo)',originHtml(reported(k,k.reported_server_origin),k.reported_server_env)],
       ['Máy chủ nhận heartbeat (server ghi nhận)',originHtml(reported(k,k.observed_server_origin),k.observed_server_env)+(mismatch?'<div class="kd-warn" role="note">Kiosk khai báo máy chủ khác với máy chủ đang nhận heartbeat.</div>':'')],
       ['Thời gian chạy',has(uptime)?`${esc(duration(uptime))} <span class="kd-note">(tính tới heartbeat xác thực cuối)</span>`:UNKNOWN],
-      ['Số lần khởi động lại',val(reported(k,k.reset_count))],
-      ['Lý do khởi động gần nhất',resetReason(reported(k,k.boot_reason))],
+      ['Số lần khởi động',val(reported(k,k.boot_count))],
+      ['Lý do khởi động gần nhất',resetReason(k)],
+      ['Khởi động bất thường liên tiếp',val(reported(k,k.abnormal_boot_streak))],
       ['Heartbeat xác thực cuối',has(k.details_verified_at)?`${esc(fmtTime(k.details_verified_at)||'')} <span class="kd-note">(${esc(ago(ageSeconds(k,k.details_verified_at)))})</span>`:UNKNOWN],
       ...(has(k.last_unverified_heartbeat_at)?[['Heartbeat chưa xác thực cuối',`${esc(fmtTime(k.last_unverified_heartbeat_at)||'')} <span class="kd-note">(không dùng để cập nhật)</span>`]]:[]),
     ];
@@ -106,7 +121,7 @@
   function panel(k,server){
     k=k||{};
     const f=freshness(k),role=server&&(server.role||server.environment);
-    return `<section class="kd-panel" aria-label="Thông tin thiết bị"><div class="kd-panel-head"><h3>Thông tin thiết bị</h3>${badge(k)}</div><p class="kd-hint">${esc(f.hint)}${role?` Máy chủ này: <b>${esc(role)}</b>.`:''}</p>${list(k)}</section>`;
+    return `<section class="kd-panel" aria-label="Thông tin thiết bị"><div class="kd-panel-head"><h3>Thông tin thiết bị</h3>${badge(k)}</div><p class="kd-hint">${esc(f.hint)}${role?` Máy chủ này: <b>${esc(role)}</b>.`:''} Giá trị do thiết bị tự báo cáo; không dùng để cấp quyền.</p>${list(k)}</section>`;
   }
 
   async function copyText(text){

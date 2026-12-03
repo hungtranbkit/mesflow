@@ -844,7 +844,7 @@ def heartbeat():
                 'boot_id': body.get('boot_id') or '',
                 'uptime_seconds': body.get('uptime_seconds') or 0,
                 'boot_reason': body.get('boot_reason') or '',
-            }, details=_heartbeat_details(body))
+            }, details=_heartbeat_details(body, device_id))
         except PermissionDeniedError as exc:
             # Same \uXXXX-escaping regression/fix as bootstrap()'s own
             # PermissionDeniedError branch above -- see its comment.
