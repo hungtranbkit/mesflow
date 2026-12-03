@@ -14,7 +14,7 @@ SELECT ki.display_number, left(ki.device_uuid,8) AS uuid8,
  GROUP BY 1,2,ki.last_seen_at ORDER BY 1 NULLS LAST,2;
 
 \echo 'B. would-be refusals on token-gated routes (GO for enforce requires 0 rows for ACTIVE kiosks within the soak window)'
-SELECT left(o.device_uuid,8) AS uuid8, ki.status, o.route, o.reason, o.last_outcome, o.hits, o.first_seen_at, o.last_seen_at
+SELECT left(o.device_uuid,8) AS uuid8, ki.status, o.route, o.reason, o.outcome, o.hits, o.first_seen_at, o.last_seen_at
   FROM kiosk_token_observations o LEFT JOIN kiosk_identities ki ON ki.device_uuid=o.device_uuid
  WHERE o.reason<>'ok' AND o.route<>'/api/station/heartbeat'
  ORDER BY o.last_seen_at DESC LIMIT 50;
