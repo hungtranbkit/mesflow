@@ -1,5 +1,30 @@
 # MESFlow project snapshot — 2026-12-03
 
+## Current handoff — Local Standby MVP (ADR-002), draft PR, NOT merged or deployed (2026-12-03)
+- **Decision (admin, PR #79 comment 7376175389):** Normal Main-first + manual Local Standby/Emergency on the Web Kiosk laptop. This supersedes ADR-001's continuous edge-first design. Normal kiosk writes stay on Main; the standby only caches a signed snapshot (read-only) and never relays transactions.
+- **Branch:** `agent/claude/local-standby-mvp-20261203`, stacked on #73 by a pure merge, because migration `0064_local_standby` follows #73's `0063`. Merge #73 first.
+- **Node:** `standby/` is an independent package that imports nothing from `mesflow`. It is NOT in the production image (the Dockerfile copies only `app/`).
+  - journal: SQLite WAL `synchronous=FULL`, ACK after COMMIT, hash chain, fail closed;
+  - loopback-only HTTP with CSRF/Host guards and a strict CSP; offline kiosk page and dashboard;
+  - hardened systemd unit and Ubuntu installer (the laptop is verified Ubuntu 26.04, so there is no Windows service).
+- **Main:**
+  - `web/standby.py`, `db/repositories/standby.py`, `domain/standby_signing.py`: pure-Python Ed25519, because the production image has no `cryptography` wheel.
+  - Everything is behind `MESFLOW_STANDBY_ENABLED=1`; any other value returns 404. Migration `0064` only adds 5 tables.
+  - Import goes through the existing `OfflineSyncRepository`, so Main re-validates every event and a replay never double counts.
+  - Fencing uses the grant epoch, the revocation time and the approved handback's `max_seq`.
+- **Preserve:** standby writes only in EMERGENCY. Unverifiable events → PROVISIONAL → Main quarantine. QC hold, op not startable or an expired snapshot → refused. No automatic failback.
+- **Config:**
+  - Main: `MESFLOW_STANDBY_ENABLED`, `MESFLOW_STANDBY_SIGNING_KEY` (32-byte seed hex, a secret), `MESFLOW_STANDBY_KEY_ID`, `MESFLOW_STANDBY_SITE_ID`, `MESFLOW_STANDBY_SOFT_LIMIT_HOURS` / `HARD_LIMIT_HOURS`, `MESFLOW_STANDBY_REVOKED_KEY_IDS`.
+  - `compose.test.yml` enables standby with a TEST-ONLY key on `mesflow-test-api`; the strict API stays OFF.
+- **Verified (DEV, synthetic; evidence in `standby/docs/TEST-MATRIX.md`):**
+  - node tests 47; Main unit 10 + 1 skip; PG 6; regression 24; installer in `ubuntu:24.04`; package byte-reproducible;
+  - E2E drill 33/33: Main crash, DB hang, kill -9 (120/120 kept), disk full, dropped import ACK, partition quarantine, Main rollback with 125 PENDING kept, approved handback;
+  - Playwright 12/12; 72 h capacity: 86,400 events, p50 1.3 ms, 88 MB.
+- **Next / blockers:**
+  - SB-P0-09: real-laptop acceptance needs the owner's go and access.
+  - SB-P0-10: Main deploy with the flag OFF needs review, the #73 merge and a go.
+  - P1: admin UI for quarantine/handback (API only today), LAN/TLS bind, then ESP integration after G1–G4, at-rest encryption, paper-ticket re-entry.
+
 
 
 

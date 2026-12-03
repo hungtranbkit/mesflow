@@ -19,8 +19,11 @@ PKG=${1:?package.tar.gz}; sha256sum -c "$PKG.sha256" --status 2>/dev/null || (cd
 id mesflow-standby >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin mesflow-standby
 install -d -m 0700 -o mesflow-standby -g mesflow-standby "$DATA" "$BACKUP"
 install -d -m 0750 -o root -g mesflow-standby "$ETC" "$RELEASES"
-name=$(tar -tzf "$PKG" | head -1 | cut -d/ -f1)
-tar -xzf "$PKG" -C "$RELEASES"; (cd "$RELEASES/$name" && sha256sum -c --quiet SHA256SUMS)
+# name from the deterministic package file name (a `tar | head` pipe would
+# SIGPIPE under pipefail); then prove the archive really contains it.
+name=$(basename "$PKG" .tar.gz)
+tar -xzf "$PKG" -C "$RELEASES"; [ -d "$RELEASES/$name" ] || { echo "archive does not contain $name/"; exit 1; }
+(cd "$RELEASES/$name" && sha256sum -c --quiet SHA256SUMS)
 if systemctl is-active --quiet mesflow-standby; then
   sudo -u mesflow-standby env MESFLOW_STANDBY_CONFIG=$ETC/config.json PYTHONPATH=$PREFIX python3 -m mesflow_standby backup || true
   systemctl stop mesflow-standby
