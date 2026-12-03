@@ -65,11 +65,24 @@ def test_legacy_web_start_replay_same_request_id_is_one_session(api, db, seeded_
         assert cur.fetchone()['n'] == 1
 
 
+STRICT_URL = os.environ.get('MESFLOW_STRICT_BASE_URL', 'http://mesflow-test-api-strict:8080').rstrip('/')
+
+
 def test_legacy_offline_snapshot_is_read_only_and_token_gated():
-    """The standby cache source must stay GET-only and refuse anonymous callers."""
-    anon = requests.get(f'{BASE_URL}/api/kiosk/offline-snapshot', timeout=10)
-    assert anon.status_code != 200 and 'employees' not in anon.text, anon.status_code
-    post = requests.post(f'{BASE_URL}/api/kiosk/offline-snapshot', json={}, timeout=10)
+    """The standby cache source must stay GET-only and refuse callers without a kiosk token.
+
+    Checked on the STRICT API (production-default kiosk settings). The default
+    test API deliberately enables MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=1 and
+    MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1 (compat mode) and DOES serve the
+    snapshot without a token there -- so the laptop standby must always use an
+    enrolled kiosk token, and production must not run with those flags ON
+    (production values: NOT VERIFIED by this test).
+    """
+    for headers in ({}, {'X-Device-ID': f'QA-STANDBY-UNKNOWN-{uuid.uuid4().hex[:8]}'}):
+        r = requests.get(f'{STRICT_URL}/api/kiosk/offline-snapshot', headers=headers, timeout=10)
+        assert r.status_code in (400, 401, 403, 404), (headers, r.status_code)
+        assert '"employees"' not in r.text
+    post = requests.post(f'{STRICT_URL}/api/kiosk/offline-snapshot', json={}, timeout=10)
     assert post.status_code in (401, 403, 405), post.status_code  # never a write endpoint
 
 

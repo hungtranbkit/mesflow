@@ -47,7 +47,14 @@
    - Khi code của Dell vào: **mọi** route discover được phải **không trả 2xx** khi flag ở mặc định, cho cả admin lẫn ẩn danh.
    - Trong cả hai trường hợp, số dòng `work_sessions` / `kiosk_client_events` / `kiosk_idempotency` không đổi.
 2. **`test_legacy_web_start_replay_same_request_id_is_one_session`:** START web gửi lại cùng `request_id` chỉ tạo **1** phiên và **1** dòng `kiosk_idempotency`. Đây là nền tảng của #81 §6.3.
-3. **`test_legacy_offline_snapshot_is_read_only_and_token_gated`:** nguồn cache standby từ chối ẩn danh, và không phải endpoint ghi.
+3. **`test_legacy_offline_snapshot_is_read_only_and_token_gated`:** nguồn cache standby từ chối caller không có token và không phải endpoint ghi. Kiểm trên **API strict**, cấu hình kiosk mặc định như production.
+
+**Phát hiện CI** (run `47097222093`, commit `5544c8e`):
+- Trên API test **compat**, `GET /api/kiosk/offline-snapshot` **ẩn danh trả 200**. API này bật có chủ đích `MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=1` + `MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1`.
+- Snapshot chứa tên NV và giá trị QR thẻ. Vì vậy:
+  - (a) laptop standby **bắt buộc** dùng kiosk token đã enroll;
+  - (b) production **không được** chạy với hai cờ đó bật.
+- Giá trị thật trên production: **CHƯA XÁC MINH**, cần người có quyền production kiểm (chỉ đọc tên cờ, không in secret).
 
 ## 4. Yêu cầu để bind implementation (phối hợp Dell qua Git)
 Cần đúng 1 file adapter (không sửa kịch bản):
@@ -91,6 +98,8 @@ Cần đúng 1 file adapter (không sửa kịch bản):
 
 ## 8. Lưu ý cho implementation
 - `tests/test_no_sqlite.py` cấm `sqlite3`/`PRAGMA` trong `app/mesflow/**`. Dịch vụ standby SQLite trên laptop phải nằm **ngoài** `app/mesflow` (package/repo riêng), hoặc sửa test đó có chủ đích trong PR implementation.
+
+- Snapshot hiện có lộ được khi bật cờ compat (§3). Implementation standby nên kiểm token và **từ chối chạy** nếu Main báo đang ở chế độ tokenless.
 
 ## 9. Còn pending
 - Implementation của Dell (migration 0064, `/api/standby/v1`) **chưa được push** khi viết tài liệu này. Bound M01..M10 / L01..L10 đang SKIP `PENDING_INTEGRATION`.
