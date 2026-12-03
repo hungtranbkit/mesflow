@@ -262,7 +262,7 @@ class KioskRepository:
         token=secrets.token_urlsafe(32); token_hash=hashlib.sha256(token.encode()).hexdigest()
         with transaction() as conn:
             with conn.cursor() as cur:
-                cur.execute("UPDATE kiosk_identities SET station_id=%s,status='ACTIVE',token_hash=%s,updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *",(station_id,token_hash,identity_id))
+                cur.execute("UPDATE kiosk_identities SET station_id=%s,status='ACTIVE',token_hash=%s,credential_revoked_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *",(station_id,token_hash,identity_id))
                 row=cur.fetchone()
                 if not row: raise NotFoundError('kiosk identity not found')
                 return self._ensure_display_number(cur,row),token
@@ -594,7 +594,7 @@ class KioskRepository:
                     if approved_device_id and presented_device_id!=approved_device_id:
                         raise PermissionDeniedError('Kiosk device_id does not match the ID approved from its physical USB proof.')
                     token=secrets.token_urlsafe(32); token_hash=hashlib.sha256(token.encode()).hexdigest()
-                    cur.execute("""UPDATE kiosk_identities SET status='ACTIVE',station_id=enroll_station_id,token_hash=%s,
+                    cur.execute("""UPDATE kiosk_identities SET status='ACTIVE',station_id=enroll_station_id,token_hash=%s,credential_revoked_at=NULL,
                         device_name=CASE WHEN btrim(device_name)<>'' THEN device_name ELSE %s END,firmware_version=%s,firmware_build=%s,hardware_model=%s,hardware_profile=%s,ota_capable=%s,last_ip=%s,
                         enroll_approved_until=NULL,enroll_station_id=NULL,last_seen_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
                         WHERE id=%s RETURNING *""",(token_hash,*meta,row['id']))
@@ -643,7 +643,7 @@ class KioskRepository:
                   VALUES(%s,%s,%s,%s,'ACTIVE',%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP)
                   ON CONFLICT(device_uuid) DO UPDATE SET device_id=EXCLUDED.device_id,device_name=CASE WHEN btrim(kiosk_identities.device_name)<>'' THEN kiosk_identities.device_name ELSE EXCLUDED.device_name END,
                     station_id=COALESCE(EXCLUDED.station_id,kiosk_identities.station_id),status='ACTIVE',
-                    token_hash=EXCLUDED.token_hash,
+                    token_hash=EXCLUDED.token_hash,credential_revoked_at=NULL,
                     firmware_version=EXCLUDED.firmware_version,firmware_build=EXCLUDED.firmware_build,
                     hardware_model=EXCLUDED.hardware_model,ota_capable=EXCLUDED.ota_capable,
                     last_ip=EXCLUDED.last_ip,last_seen_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
@@ -657,10 +657,12 @@ class KioskRepository:
 
     def set_status(self,identity_id:int,status:str,station_id=None):
         """Admin status change. Leaving ACTIVE REVOKES the credential durably:
-        token_hash is cleared in the same statement (and the DB CHECK
-        ck_kiosk_identities_inactive_no_token forbids a hash on a non-ACTIVE
-        row), so no later status change can revive an old or leaked token
-        (2026-12-03 audit B8). Any open enrollment approval window is closed
+        token_hash is cleared in the same statement, and ONLY an ACTIVE->ACTIVE
+        update keeps a hash: a hash left on a non-ACTIVE row (legacy data,
+        hand-written SQL) is dropped when the row is re-activated, so no status
+        change can revive an old or leaked token (2026-12-03 audit B8). An
+        ACTIVE row without a hash is refused on every token-gated route
+        (_require_device_token), bridge and observe mode included. Any open enrollment approval window is closed
         too. A new credential exists only through an explicit issue path:
         approve-enrollment + the device's own claim, USB provisioning, or
         "Cấp token". Returns the row plus previous_status / token_revoked."""
@@ -673,9 +675,10 @@ class KioskRepository:
                 if not before: raise NotFoundError('kiosk identity not found')
                 cur.execute("""UPDATE kiosk_identities SET status=%s,station_id=COALESCE(%s,station_id),
                     token_hash=CASE WHEN %s='ACTIVE' AND status='ACTIVE' THEN token_hash ELSE '' END,
+                    credential_revoked_at=CASE WHEN token_hash<>'' AND NOT (%s='ACTIVE' AND status='ACTIVE') THEN CURRENT_TIMESTAMP ELSE credential_revoked_at END,
                     enroll_approved_until=CASE WHEN %s=status THEN enroll_approved_until ELSE NULL END,
                     enroll_station_id=CASE WHEN %s=status THEN enroll_station_id ELSE NULL END,
-                    updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *""",(status,station_id,status,status,status,identity_id))
+                    updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *""",(status,station_id,status,status,status,status,identity_id))
                 row=self._ensure_display_number(cur,cur.fetchone())
                 row['previous_status']=before['status']
                 row['token_revoked']=bool(before['had_token'] and not (status=='ACTIVE' and before['status']=='ACTIVE'))

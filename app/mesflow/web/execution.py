@@ -393,22 +393,75 @@ def _legacy_kiosk_identity(body=None):
     row, _token = KioskRepository().bind_legacy(bind_body, request.remote_addr or '')
     return row
 
+def _kiosk_token_state(identity):
+    """'ok' | 'missing' | 'mismatch' for THIS identity's X-Kiosk-Token."""
+    import hashlib,hmac
+    presented=str(request.headers.get('X-Kiosk-Token') or '').strip()
+    expected=str(identity.get('token_hash') or '')
+    if not presented: return 'missing'
+    if expected and hmac.compare_digest(hashlib.sha256(presented.encode()).hexdigest(),expected): return 'ok'
+    return 'mismatch'
+
+
+def _observe_kiosk_token(identity,state,outcome):
+    """Best-effort per-device/route/reason/outcome counter (kiosk_token_observations).
+    Evidence for the observe -> enforce switch; never breaks the request."""
+    try:
+        from mesflow.db.connection import transaction
+        route=str(getattr(request.url_rule,'rule','') or request.path)[:120]
+        with transaction() as conn:
+            with conn.cursor() as cur:
+                # Outcome is part of the key (a refusal is never overwritten by a
+                # later allow). Heartbeat telemetry is sampled: at most one write
+                # per key per minute; every non-telemetry outcome is counted.
+                cur.execute("""INSERT INTO kiosk_token_observations(device_uuid,route,reason,outcome,hits,first_seen_at,last_seen_at)
+                    VALUES(%s,%s,%s,%s,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                    ON CONFLICT(device_uuid,route,reason,outcome) DO UPDATE SET hits=kiosk_token_observations.hits+1,
+                    last_seen_at=CURRENT_TIMESTAMP
+                    WHERE EXCLUDED.outcome<>'telemetry' OR kiosk_token_observations.last_seen_at<CURRENT_TIMESTAMP-INTERVAL '60 seconds'""",
+                    (str(identity.get('device_uuid') or '')[:80],route,state,outcome))
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception('kiosk token observation failed')
+
+
 def _require_device_token(identity):
     """Data/mutation routes: the caller must hold THIS identity's current
     kiosk token, not merely know its public device_uuid. A token issued to a
-    different kiosk (or by a different server) is rejected the same way."""
-    import hashlib,hmac,logging
+    different kiosk (or by a different server) is rejected the same way.
+
+    MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe lets a failing request through
+    and only records it: ESP firmware treats a 403 on START/FINISH as a final
+    business rejection and DROPS the transaction, so a fleet must first run
+    in observe mode until kiosk_token_observations shows no would-be refusal
+    for any ACTIVE kiosk. Every failure is counted in both modes."""
+    import logging
     from mesflow.core.config import settings
     from mesflow.domain.errors import PermissionDeniedError
-    presented=str(request.headers.get('X-Kiosk-Token') or '').strip()
-    expected=str(identity.get('token_hash') or '')
-    if presented and expected and hmac.compare_digest(hashlib.sha256(presented.encode()).hexdigest(),expected):
+    state=_kiosk_token_state(identity)
+    if state=='ok':
         return identity
-    if settings.allow_legacy_tokenless_kiosk and not presented:
+    # A credential REVOKED by an admin (status left ACTIVE, B8) and not
+    # re-issued since is refused in every mode: neither the bridge nor observe
+    # may turn a revoked kiosk back into a uuid-only one after someone sets it
+    # ACTIVE via /status. Legacy kiosks that never held a token are unaffected.
+    if identity.get('credential_revoked_at'):
+        _observe_kiosk_token(identity,state,'refused')
+        raise PermissionDeniedError(
+            'KIOSK_REENROLL_REQUIRED: kiosk chưa có token sau khi bị thu hồi -- đăng ký lại qua /kiosk-management.')
+    if settings.allow_legacy_tokenless_kiosk and state=='missing':
+        _observe_kiosk_token(identity,state,'allowed_bridge')
         logging.getLogger(__name__).warning(
             'MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1: tokenless request for device_uuid=%s path=%s',
             identity.get('device_uuid'),request.path)
         return identity
+    if settings.kiosk_token_enforcement=='observe':
+        _observe_kiosk_token(identity,state,'allowed_observe')
+        logging.getLogger(__name__).warning(
+            'MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe: would refuse (%s) device_uuid=%s path=%s',
+            state,identity.get('device_uuid'),request.path)
+        return identity
+    _observe_kiosk_token(identity,state,'refused')
     raise PermissionDeniedError(
         'KIOSK_TOKEN_REQUIRED: kiosk token không hợp lệ cho thiết bị này -- cần liên kết lại qua /kiosk-management.')
 
@@ -510,6 +563,8 @@ def legacy_station_heartbeat():
     body=request.get_json(silent=True) or {}
     try:
         identity=_legacy_kiosk_identity(body)
+        # Telemetry only (never refuses): which token this kiosk presents.
+        _observe_kiosk_token(identity,_kiosk_token_state(identity),'telemetry')
         device=str(identity['device_uuid'])
         mapped={
           'ui_state':body.get('ui_state','UNKNOWN'),'health_state':'ERROR' if body.get('last_error') else 'OK',
