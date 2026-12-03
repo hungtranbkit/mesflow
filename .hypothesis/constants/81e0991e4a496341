@@ -1,0 +1,4 @@
+# file: /home/mac/workspace/mesflow-kiosk-details-20261203/app/mesflow/domain/formula_audit.py
+# hypothesis_version: 6.140.2
+
+[1.0, 60.0, '=', 'ERROR', 'POTENTIAL_ERROR', "[!']", '^([A-Z]{1,3})(\\d+)$', 'cell', 'delta_seconds', 'expected_cell', 'expected_value', 'formula', 'kind', 'ref_outside_block', 'row_end', 'row_start', 'severity', 'sheet', 'suspect_cell', 'suspect_ref', 'suspect_value']

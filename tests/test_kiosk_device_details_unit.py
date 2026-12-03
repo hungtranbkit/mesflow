@@ -1,0 +1,292 @@
+"""Kiosk device details (heartbeat contract v1): validation, classification
+and the authenticated-only write rule, without PostgreSQL.
+
+The real-database half (columns, CHECK constraints, role-gated overview,
+other-kiosk tokens) lives in tests/integration/test_kiosk_device_details_pg.py.
+"""
+import hashlib
+from pathlib import Path
+
+import pytest
+from flask import Flask
+
+from mesflow.domain import kiosk_details as kd
+from mesflow.db.repositories.base import RepositoryError
+from mesflow.db.repositories.execution import KioskRepository
+
+ROOT = Path(__file__).resolve().parents[1]
+TOKEN = 'kiosk-token-for-unit-tests'
+TOKEN_HASH = hashlib.sha256(TOKEN.encode()).hexdigest()
+
+
+# ---- validation -------------------------------------------------------------
+
+@pytest.mark.parametrize('value,expected', [
+    ('Xuong-2', 'Xuong-2'),
+    ('Wi-Fi Xưởng 2', 'Wi-Fi Xưởng 2'),
+    ('<script>alert(1)</script>', '<script>alert(1)</script>'),  # stored raw, escaped by the UI
+    ('x' * 32, 'x' * 32),
+    ('x' * 33, None),
+    ('ư' * 17, None),          # 34 bytes UTF-8
+    ('', None), ('bad\nssid', None), ('nul\x00', None), ('c1\x85', None),
+    (None, None), (123, None), (['a'], None),
+])
+def test_ssid_is_bounded_to_32_bytes_without_control_chars(value, expected):
+    assert kd.ssid(value) == expected
+
+
+@pytest.mark.parametrize('value,expected', [
+    ('84:c7:bb:79:39:6c', '84:C7:BB:79:39:6C'),
+    ('84-C7-BB-79-39-6C', '84:C7:BB:79:39:6C'),
+    ('84:C7:BB:79:39', None), ('84:C7:BB:79:39:6G', None), ('00:00:00:00:00:00', None),
+    ('FF:FF:FF:FF:FF:FF', None), ("84:C7:BB:79:39:6C'--", None), (None, None), (0x84C7BB79396C, None),
+])
+def test_mac_is_canonical(value, expected):
+    assert kd.mac(value) == expected
+
+
+@pytest.mark.parametrize('value,expected', [
+    ('192.168.1.23', '192.168.1.23'), ('fe80::1', 'fe80::1'), (' 10.0.0.5 ', '10.0.0.5'),
+    ('0.0.0.0', None), ('224.0.0.1', None), ('999.1.1.1', None), ('host.local', None),
+    ('1' * 46, None), (None, None),
+])
+def test_local_ip_must_be_an_address(value, expected):
+    assert kd.local_ip(value) == expected
+
+
+@pytest.mark.parametrize('value,expected', [
+    ('https://MES.Example.vn', 'https://mes.example.vn'),
+    ('https://mes.example.vn/', 'https://mes.example.vn'),
+    ('https://mes.example.vn:443', 'https://mes.example.vn'),
+    ('http://192.168.1.10:8080', 'http://192.168.1.10:8080'),
+    ('http://[fe80::1]:8080', 'http://[fe80::1]:8080'),
+    # Never keep credentials or anything that could carry a token.
+    ('https://user:pass@mes.example.vn', None),
+    ('https://mes.example.vn/?token=abc', None),
+    ('https://mes.example.vn/#t', None),
+    ('https://mes.example.vn/api', None),
+    ('javascript:alert(1)', None), ('ftp://mes.example.vn', None), ('mes.example.vn', None),
+    ('https://mes.example.vn:99999', None), ('https://' + 'a' * 200 + '.vn', None),
+    ('https://mes.example.vn\n', None), (None, None),
+])
+def test_origin_keeps_only_a_bare_http_origin(value, expected):
+    assert kd.origin(value) == expected
+
+
+@pytest.mark.parametrize('value,expected', [
+    ('https://mes.example.vn', 'PROD'),
+    ('http://mes.example.vn', 'UNKNOWN'),
+    ('https://dev.mes.example.vn', 'DEV'), ('https://mes-staging.example.vn', 'DEV'),
+    ('http://localhost:8000', 'DEV'), ('http://192.168.1.10', 'DEV'), ('http://10.0.0.2', 'DEV'),
+    ('http://mesflow.local', 'DEV'), ('http://mesflow-app:8000', 'DEV'),
+    ('https://8.8.8.8', 'UNKNOWN'), (None, 'UNKNOWN'), ('', 'UNKNOWN'),
+])
+def test_origin_environment_is_labelled_not_guessed(value, expected):
+    assert kd.classify_origin(value) == expected
+
+
+def test_from_heartbeat_reads_only_contract_fields_and_never_secrets():
+    body = {
+        'ip': '192.168.1.40', 'uptime_seconds': 3600, 'wifi_rssi': -61,
+        'wifi_password': 'hunter2', 'kiosk_token': 'leak', 'device_secret': 'leak',
+        'details': {'v': 1, 'wifi_ssid': 'Xuong', 'mac': '84:c7:bb:79:39:6c', 'local_ip': '192.168.1.41',
+                    'server_origin': 'https://mes.example.vn', 'reset_count': 12,
+                    'wifi_password': 'hunter2', 'token': 'leak'},
+    }
+    out = kd.from_heartbeat(body)
+    assert out == {
+        'details_schema_version': 1, 'wifi_ssid': 'Xuong', 'reported_mac': '84:C7:BB:79:39:6C',
+        'reported_local_ip': '192.168.1.41', 'reported_server_origin': 'https://mes.example.vn',
+        'reset_count': 12, 'uptime_seconds': 3600, 'wifi_rssi': -61,
+    }
+    assert 'hunter2' not in repr(out) and 'leak' not in repr(out)
+
+
+def test_from_heartbeat_legacy_body_falls_back_to_top_level_ip_only():
+    out = kd.from_heartbeat({'ip': '10.1.2.3', 'wifi_rssi': -70})
+    assert out['reported_local_ip'] == '10.1.2.3' and out['wifi_rssi'] == -70
+    assert out['details_schema_version'] is None and out['wifi_ssid'] is None and out['reported_mac'] is None
+    assert out['reported_server_origin'] is None and out['reset_count'] is None
+
+
+@pytest.mark.parametrize('details', [{'wifi_ssid': 'x'}, {'v': 0, 'wifi_ssid': 'x'}, {'v': 'abc', 'wifi_ssid': 'x'},
+                                     {'v': True, 'wifi_ssid': 'x'}, 'not-a-dict', ['v', 1]])
+def test_details_object_without_valid_version_is_ignored(details):
+    out = kd.from_heartbeat({'details': details})
+    assert out['wifi_ssid'] is None and out['details_schema_version'] is None
+
+
+@pytest.mark.parametrize('field,value', [('reset_count', -1), ('reset_count', 10**12), ('reset_count', True),
+                                         ('reset_count', '1e9'), ('reset_count', 1.5)])
+def test_reset_count_bounds(field, value):
+    assert kd.from_heartbeat({'details': {'v': 1, field: value}})['reset_count'] is None
+
+
+@pytest.mark.parametrize('rssi,expected', [(-55, -55), (0, 0), (-127, -127), (5, None), (-200, None), ('x', None), (True, None)])
+def test_rssi_bounds(rssi, expected):
+    assert kd.from_heartbeat({'wifi_rssi': rssi})['wifi_rssi'] == expected
+
+
+def test_observed_origin_uses_forwarded_proto_only_from_trusted_proxy():
+    assert kd.observed_origin('http', 'mes.example.vn', 'https') == 'https://mes.example.vn'
+    assert kd.observed_origin('http', 'mes.example.vn', 'https', trust_proxy=False) == 'http://mes.example.vn'
+    assert kd.observed_origin('http', 'mes.example.vn:8080', 'gopher') == 'http://mes.example.vn:8080'
+    assert kd.observed_origin('http', '') is None
+    assert kd.observed_origin('http', 'evil.example/<x>') is None
+
+
+# ---- token check ------------------------------------------------------------
+
+def test_token_matches_is_constant_time_and_requires_a_stored_hash():
+    assert KioskRepository.token_matches(TOKEN_HASH, TOKEN)
+    assert KioskRepository.token_matches(TOKEN_HASH, f'  {TOKEN} ')
+    assert not KioskRepository.token_matches(TOKEN_HASH, TOKEN + 'x')
+    assert not KioskRepository.token_matches(TOKEN_HASH, '')
+    assert not KioskRepository.token_matches('', TOKEN)
+    assert not KioskRepository.token_matches(None, None)
+    src = (ROOT / 'app/mesflow/db/repositories/execution.py').read_text(encoding='utf-8')
+    block = src[src.index('def token_matches'):src.index('def heartbeat(')]
+    assert 'hmac.compare_digest' in block
+    verify = src[src.index('def verify_token(self'):src.index('def verify_token_any')]
+    assert 'token_matches' in verify and "!=row['token_hash']" not in verify
+
+
+# ---- routes: only an authenticated heartbeat writes -------------------------
+
+class _Recorder:
+    def __init__(self):
+        self.calls = []
+
+    def heartbeat(self, device, data, details=None):
+        self.calls.append(('heartbeat', device, data, details))
+        return {'device_uuid': device, 'display_number': 7}
+
+    def record_unverified_heartbeat(self, device):
+        self.calls.append(('unverified', device))
+
+
+@pytest.fixture()
+def wired(monkeypatch):
+    from mesflow.web import execution, kiosk_v2
+    rec = _Recorder()
+    identity = {'device_uuid': 'ESP-UNIT-1', 'status': 'ACTIVE', 'token_hash': TOKEN_HASH,
+                'device_name': 'Máy 7', 'display_number': 7}
+
+    class Repo:
+        token_matches = staticmethod(KioskRepository.token_matches)
+
+        def __init__(self):
+            pass
+
+        def heartbeat(self, *a, **k):
+            return rec.heartbeat(*a, **k)
+
+        def record_unverified_heartbeat(self, *a):
+            return rec.record_unverified_heartbeat(*a)
+
+        def verify_token(self, device, token):
+            if not KioskRepository.token_matches(identity['token_hash'], token):
+                raise RepositoryError('invalid kiosk token')
+            return identity
+
+    monkeypatch.setattr(execution, 'KioskRepository', Repo)
+    monkeypatch.setattr(kiosk_v2, 'KioskRepository', Repo)
+    monkeypatch.setattr(execution, '_legacy_kiosk_identity', lambda body: dict(identity))
+    monkeypatch.setattr(kiosk_v2, '_legacy_kiosk_identity', lambda body: dict(identity))
+    monkeypatch.setattr(execution.ServerGenerationRepository, 'current', lambda self: {'cluster_id': 'C', 'generation_id': 'G'})
+    monkeypatch.setattr(execution.instance_identity, 'current', lambda: {'instance_id': 'I', 'state': 'VERIFIED', 'ota_agent_url': ''})
+    app = Flask(__name__)
+    app.register_blueprint(execution.bp)
+    app.register_blueprint(kiosk_v2.bp)
+    return app.test_client(), rec
+
+
+BODY = {'device_uuid': 'ESP-UNIT-1', 'ui_state': 'READY', 'ip': '192.168.1.9', 'wifi_rssi': -58,
+        'firmware_version': '9.9.9', 'details': {'v': 1, 'wifi_ssid': '<img src=x onerror=alert(1)>',
+                                                 'mac': '84:C7:BB:79:39:6C', 'server_origin': 'https://mes.example.vn'}}
+
+
+@pytest.mark.parametrize('headers', [{}, {'X-Kiosk-Token': ''}, {'X-Kiosk-Token': 'wrong'},
+                                     {'X-Kiosk-Token': TOKEN_HASH}])
+def test_station_heartbeat_without_valid_token_writes_only_the_unverified_marker(wired, headers):
+    client, rec = wired
+    r = client.post('/api/station/heartbeat', json=BODY, headers=headers)
+    # Unchanged 200 shape: no fielded kiosk is pushed into a rebind loop.
+    assert r.status_code == 200, r.text
+    body = r.get_json()
+    assert body['ok'] is True and body['details_verified'] is False and body['device_name'] == 'Máy 7'
+    assert rec.calls == [('unverified', 'ESP-UNIT-1')]
+
+
+def test_station_heartbeat_with_token_persists_validated_details(wired):
+    client, rec = wired
+    r = client.post('/api/station/heartbeat', json=BODY, headers={'X-Kiosk-Token': TOKEN, 'Host': 'mes.example.vn',
+                                                                   'X-Forwarded-Proto': 'https'})
+    assert r.status_code == 200, r.text
+    assert r.get_json()['details_verified'] is True
+    [(kind, device, mapped, details)] = rec.calls
+    assert kind == 'heartbeat' and device == 'ESP-UNIT-1' and mapped['firmware_version'] == '9.9.9'
+    assert details['wifi_ssid'] == '<img src=x onerror=alert(1)>'
+    assert details['reported_mac'] == '84:C7:BB:79:39:6C' and details['reported_local_ip'] == '192.168.1.9'
+    assert details['reported_server_origin'] == 'https://mes.example.vn'
+    assert details['observed_server_origin'] == 'https://mes.example.vn'
+
+
+@pytest.mark.parametrize('headers', [{}, {'X-Kiosk-Token': 'wrong'}])
+def test_v2_heartbeat_without_valid_token_writes_only_the_unverified_marker(wired, headers):
+    client, rec = wired
+    r = client.post('/api/kiosk/v2/heartbeat', json={'device_id': 'ESP-UNIT-1', 'ui_state': 'READY'}, headers=headers)
+    assert r.status_code == 200 and r.get_json() == {'accepted': True, 'details_verified': False}
+    assert rec.calls == [('unverified', 'ESP-UNIT-1')]
+
+
+def test_v2_heartbeat_with_token_writes(wired):
+    client, rec = wired
+    r = client.post('/api/kiosk/v2/heartbeat', json={'device_id': 'ESP-UNIT-1', 'ui_state': 'READY', 'wifi_rssi': -50},
+                    headers={'X-Kiosk-Token': TOKEN})
+    assert r.status_code == 200 and r.get_json()['accepted'] is True
+    assert [c[0] for c in rec.calls] == ['heartbeat'] and rec.calls[0][3]['wifi_rssi'] == -50
+
+
+def test_tokened_kiosk_heartbeat_rejects_wrong_token_without_writing(wired):
+    client, rec = wired
+    bad = client.post('/api/kiosk/heartbeat', json=BODY, headers={'X-Kiosk-Token': 'wrong'})
+    assert bad.status_code >= 400 and rec.calls == []
+    ok = client.post('/api/kiosk/heartbeat', json=BODY, headers={'X-Kiosk-Token': TOKEN})
+    assert ok.status_code == 200 and ok.get_json()['details_verified'] is True
+    assert [c[0] for c in rec.calls] == ['heartbeat'] and rec.calls[0][3]['reported_mac'] == '84:C7:BB:79:39:6C'
+
+
+# ---- read side --------------------------------------------------------------
+
+def test_overview_stays_role_gated_and_no_new_public_route():
+    src = (ROOT / 'app/mesflow/web/execution.py').read_text(encoding='utf-8')
+    head = src[src.index("@bp.get('/kiosk-management/overview')"):src.index('def kiosk_management_overview')]
+    assert "@roles_required('admin','manager')" in head
+    repo = (ROOT / 'app/mesflow/db/repositories/execution.py').read_text(encoding='utf-8')
+    overview = repo[repo.index('def management_overview'):repo.index('ENROLL_PENDING_CAP')]
+    for column in ('wifi_ssid', 'reported_mac', 'reported_local_ip', 'reported_server_origin', 'observed_server_origin',
+                   'reset_count', 'details_verified_at', 'last_unverified_heartbeat_at'):
+        assert f'ki.{column}' in overview
+    assert 'ki.token_hash' not in overview
+
+
+def test_migration_is_additive_bounded_and_stores_no_secret():
+    text = (ROOT / 'app/migrations/versions/0060_kiosk_device_details.py').read_text(encoding='utf-8')
+    assert 'down_revision = "0059_operation_legacy_qr_ascii_alias_index"' in text
+    assert 'octet_length(wifi_ssid) BETWEEN 1 AND 32' in text
+    assert 'NOT NULL' not in text and 'DEFAULT' not in text.upper()
+    import re
+    names = re.findall(r'^\s*\("([a-z_]+)",', text, re.M)
+    assert len(names) == 9
+    for secret in ('password', 'token', 'secret', 'psk'):
+        assert not any(secret in n for n in names)
+
+
+def test_ui_module_escapes_device_strings_and_is_loaded_before_app_js():
+    js = (ROOT / 'app/mesflow/web/static/pages/kiosk-details.js').read_text(encoding='utf-8')
+    assert 'innerHTML' not in js  # builds strings only; app.js inserts them
+    for field in ('wifi_ssid', 'reported_server_origin', 'reported_local_ip', 'reported_mac'):
+        assert f'esc(k.{field})' in js or f'reported(k,k.{field})' in js
+    html = (ROOT / 'app/mesflow/web/templates/app.html').read_text(encoding='utf-8')
+    assert html.index('/static/pages/kiosk-details.js') < html.index('/static/app.js')

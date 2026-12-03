@@ -31,10 +31,19 @@ def test_v2_heartbeat_actually_updates_kiosk_status_liveness(db, super_admin_api
     # /station/heartbeat or /kiosk/heartbeat) has NO kiosk_status row at all.
     assert before is None
 
+    # Without the kiosk's token the heartbeat is accepted but must NOT mark
+    # it online (kiosk device details task: no liveness from an
+    # unauthenticated heartbeat).
+    anon = requests.post(f'{BASE_URL}/api/kiosk/v2/heartbeat', json={'device_id': device, 'ui_state': 'READY'}, timeout=10)
+    assert anon.status_code == 200 and anon.json() == {'accepted': True, 'details_verified': False}
+    with db.cursor() as cur:
+        cur.execute('SELECT last_heartbeat_at FROM kiosk_status WHERE device_uuid=%s', (device,))
+        assert cur.fetchone() is None
+
     r = requests.post(f'{BASE_URL}/api/kiosk/v2/heartbeat', json={
         'device_id': device, 'ui_state': 'READY', 'wifi_rssi': -55, 'uptime_seconds': 120,
         'firmware_version': '0.10.2',
-    }, timeout=10)
+    }, headers={'X-Kiosk-Token': bind.json()['kiosk_token']}, timeout=10)
     assert r.status_code == 200, r.text
     assert r.json()['accepted'] is True
 

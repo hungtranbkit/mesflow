@@ -1,0 +1,4 @@
+# file: /home/mac/workspace/mesflow-kiosk-details-20261203/app/mesflow/web/report_engine.py
+# hypothesis_version: 6.140.2
+
+[403, 404, 503, '.', '/<dataset>/export', '/api/reports/engine', '/datasets', 'Cache-Control', 'Content-Disposition', 'FORBIDDEN', 'Không có báo cáo này', 'NOT_FOUND', 'X-Report-Engine', 'X-Report-Rows', 'attachment', 'description', 'filters', 'format', 'formats', 'html', 'inline', 'key', 'mesflow.audit.report', 'no-store, private', 'nosniff', 'pdf', 'report_engine', 'role', 'text/html', 'title', 'unknown', 'username', 'xlsx']

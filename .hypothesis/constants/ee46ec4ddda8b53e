@@ -1,0 +1,4 @@
+# file: /home/mac/workspace/mesflow-kiosk-details-20261203/app/mesflow/domain/qr_identity.py
+# hypothesis_version: 6.140.2
+
+[512, ' AND ', ' LIMIT 2', ' LIMIT 5', ', ', 'OP', 'OPID', 'WF|EMP|', 'WF|OPID|', 'WF|OP|', 'e', 'id', 'id=%s', 'o', 'o.part_id=%s', "o.qr ~ '[^ -~]'", 'part_id=%s']

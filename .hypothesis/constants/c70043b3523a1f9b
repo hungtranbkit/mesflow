@@ -1,0 +1,4 @@
+# file: /home/mac/workspace/mesflow-kiosk-details-20261203/app/mesflow/web/productivity_export.py
+# hypothesis_version: 6.140.2
+
+[5000, 'date_from', 'date_to', 'department', 'desc', 'dir', 'employee', 'employee_id', 'employees', 'filters', 'from', 'groups', 'productivity_percent', 'report', 'search', 'session_id', 'sessions', 'sort', 'started_at', 'summary', 'team', 'to', 'truncated']

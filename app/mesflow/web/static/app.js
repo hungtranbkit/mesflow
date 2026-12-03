@@ -2316,6 +2316,9 @@ function kioskDisplayLabel(kiosk){
   return number?name+' · '+number:name;
 }
 function kioskIdentityDetails(kiosk){
+  // Device details (SSID, RSSI, MAC, IP, firmware, server origin...) live in
+  // pages/kiosk-details.js; this fallback only runs if that file failed to load.
+  if(window.MFKioskDetails)return MFKioskDetails.summary(kiosk);
   return `<details class="kiosk-identity-details"><summary>Thông tin kỹ thuật</summary><small>UUID: ${esc(kiosk.device_uuid||'—')}</small></details>`;
 }
 
@@ -2521,7 +2524,7 @@ async function renderKioskManagement(){
     const kiosk=(data.kiosks||[]).find(x=>x.device_uuid===device)||{device_uuid:device};
     const box=document.getElementById('kmDetail');box.innerHTML='Đang tải action log...';
     try{const d=await api(`/api/kiosk-management/${encodeURIComponent(device)}/events?limit=300`),rows=d.items||[];
-      box.innerHTML=`<div class="panel-head"><div><h2>Dòng thời gian thao tác · ${esc(kioskDisplayLabel(kiosk))}</h2><p>Quét mã, bắt đầu/kết thúc phiên làm việc, heartbeat, đồng bộ offline và lỗi phát sinh tại kiosk.</p></div></div>${rows.length?`<div class="event-timeline">${rows.map(eventHtml).join('')}</div>`:'<div class="empty">Kiosk chưa có nhật ký thao tác.</div>'}`;
+      box.innerHTML=`${window.MFKioskDetails?MFKioskDetails.panel(kiosk,data.server):''}<div class="panel-head"><div><h2>Dòng thời gian thao tác · ${esc(kioskDisplayLabel(kiosk))}</h2><p>Quét mã, bắt đầu/kết thúc phiên làm việc, heartbeat, đồng bộ offline và lỗi phát sinh tại kiosk.</p></div></div>${rows.length?`<div class="event-timeline">${rows.map(eventHtml).join('')}</div>`:'<div class="empty">Kiosk chưa có nhật ký thao tác.</div>'}`;
       box.querySelectorAll('[data-resolve]').forEach(b=>b.onclick=async()=>{const note=prompt('Ghi chú xử lý lỗi:')||'';await api(`/api/kiosk/events/${b.dataset.resolve}/resolve`,{method:'POST',body:JSON.stringify({note})});show(device);load()});
     }catch(e){box.innerHTML=`<div class="empty danger">${esc(e.message)}</div>`}
   };

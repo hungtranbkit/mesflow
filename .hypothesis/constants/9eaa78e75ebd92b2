@@ -1,0 +1,4 @@
+# file: /home/mac/workspace/mesflow-kiosk-details-20261203/app/mesflow/reporting/pdf.py
+# hypothesis_version: 6.140.2
+
+['%d/%m/%Y', '%d/%m/%Y %H:%M', ',', '.', 'html', 'templates', 'web']
