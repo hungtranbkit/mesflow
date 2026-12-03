@@ -1,0 +1,4 @@
+# file: /w/services/report-assistant/schema.py
+# hypothesis_version: 6.140.2
+
+[400, 500, 2147483647, 'Asia/Ho_Chi_Minh', 'NFD', 'Ngoại lệ phiên', 'Năng suất nhân viên', 'Sản lượng Operation', 'Tiến độ PO', '\\b(?:', '\\d{4}-\\d{2}-\\d{2}', 'actual', 'bat thuong', 'd', 'dinh muc', 'employee_id', 'exception', 'exceptions', 'from', 'hom nay', 'hom qua', 'ke hoach', 'last_week', 'nang suat', 'ngoai le', 'operation output', 'operation_id', 'operation_output', 'operation|op', 'planned', 'planned_actual', 'po', 'po progress', 'po_id', 'po_progress', 'productivity', 'report_type', 'san luong', 'thang nay', 'this_month', 'this_week', 'thuc te', 'tien do', 'to', 'today', 'tuan nay', 'tuan truoc', 'yesterday', 'đ']

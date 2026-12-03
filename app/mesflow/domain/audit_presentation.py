@@ -82,6 +82,7 @@ ACTION_CATALOG: dict[str, dict[str, str]] = {
     'EMPLOYEE_PRODUCTIVITY_WALLBOARD_PUBLISH': {'label': 'Trình chiếu năng suất lên Kiosk', 'category': 'admin'},
     'LOGIN_SUCCESS': {'label': 'Đăng nhập thành công', 'category': 'admin'},
     'LOGIN_FAILED': {'label': 'Đăng nhập thất bại', 'category': 'admin'},
+    'LOGIN_THROTTLED': {'label': 'Tạm chặn đăng nhập (sai quá nhiều lần)', 'category': 'admin'},
 }
 
 CATEGORY_LABELS: dict[str, str] = {
