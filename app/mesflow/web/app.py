@@ -585,7 +585,10 @@ def create_app():
         try: AuditRepository().log(u['username'],'LOGIN_SUCCESS','user',str(u['id']),{})
         except Exception: pass
         resp=jsonify(ok=True,user={'id':u['id'],'username':u['username'],'role':u['role'],'must_change_password':u['must_change_password'],'permissions':RBACRepository().permissions_for_role(u['role'])})
-        _issue_login_device(resp,u['username'],device)
+        # A shared walk-up terminal (kiosk_mode) must not become a "known
+        # device" for whoever logged in there, nor keep a durable cookie.
+        if not b.get('kiosk_mode'):
+            _issue_login_device(resp,u['username'],device)
         return resp
 
     @app.post('/api/auth/logout')

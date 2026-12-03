@@ -144,3 +144,13 @@ def test_throttle_uses_the_partial_index(db):
         cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname='ix_audit_logs_login_failed_actor'")
         row = cur.fetchone()
     assert row and "WHERE (action = 'LOGIN_FAILED'" in row['indexdef']
+
+
+def test_kiosk_mode_login_never_becomes_a_known_device(victim):
+    username, password = victim
+    shared = requests.Session()
+    r = shared.post(f'{BASE_URL}/api/auth/login', json={'username': username, 'password': password, 'kiosk_mode': True}, timeout=10)
+    assert r.status_code == 200
+    assert 'mf_login_device' not in r.headers.get('Set-Cookie', '')
+    _fail(username, 10)
+    assert _login(username, password, shared).status_code == 429     # the shared terminal is an unknown client
