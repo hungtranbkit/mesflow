@@ -48,6 +48,9 @@ services:
       # compose.local-test.yml -- PROD-TEST/production's own .env are
       # deploy targets outside this repo, deliberately not touched here).
       MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND: "1"
+      # Legacy-fleet compatibility API: tokenless ESP data routes stay allowed here;
+      # the strict API below runs the production default (token required).
+      MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK: "1"
       MESFLOW_TIMEZONE: Asia/Ho_Chi_Minh
       MESFLOW_ENABLE_FORCE_DELETE_PO: "1"
       MESFLOW_DEPLOYMENT_ID: docker-e2e
