@@ -93,7 +93,8 @@ for (const viewport of [{ name: 'desktop', width: 1366, height: 900 }, { name: '
       await expect(row(stale.locator('.kd'), 'Wi-Fi \\(SSID\\)')).toHaveText(EVIL_SSID);
       await expect(stale.locator('.kd img')).toHaveCount(0);
       await expect(row(stale.locator('.kd'), 'Tín hiệu Wi-Fi')).toContainText('Rất yếu');
-      await expect(stale.locator('.kd-warn')).toContainText('máy chủ khác');
+      await expect(row(stale.locator('.kd'), 'Máy chủ nhận heartbeat \\(server ghi nhận\\)').locator('.kd-warn')).toContainText('máy chủ khác');
+      await expect(stale.locator('.kd-warn')).toHaveCount(2);  // server mismatch + USB MAC mismatch
       await expect(row(stale.locator('.kd'), 'Máy chủ cấu hình \\(kiosk khai báo\\)').locator('.kd-env')).toHaveText('DEV');
       await expect(row(stale.locator('.kd'), 'Tên máy')).toHaveText(LONG_NAME);
       await expect(stale.locator('.kd b', { hasText: 'XSS' })).toHaveCount(0);
