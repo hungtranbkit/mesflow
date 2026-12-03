@@ -39,7 +39,21 @@
   - `0061`: data-only and irreversible. It clears hashes on non-ACTIVE rows, which are already revoked credentials.
   - `0062`: adds a table and a column, and is reversible.
   - Rollback: `alembic downgrade 0059…` with the `.399` image, then the `.398` image by digest.
-- **Next:** #73 (kiosk device details) merges after this, as migration `0063` on `0062`. It needs a merge of `main` + CI + review.
+- **Hard deploy gate found in the 2026-12-03 audit:** `scripts/deploy.sh` and `scripts/deploy-remote-test.sh` neither set nor check `MESFLOW_KIOSK_TOKEN_ENFORCEMENT`, and the code default is `enforce`. This was verified on the `.399` image with `MESFLOW_ENV=production`: with no variable, tokenless or wrong-token kiosk calls get 403, and the firmware then drops START/FINISH.
+  - Before deploying, add `MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe` to the target `.env`; compose `env_file` passes it through.
+  - After deploying, `docker exec mesflow-app printenv MESFLOW_KIOSK_TOKEN_ENFORCEMENT` must print `observe`, or roll back.
+  - Neither deploy script has an approval prompt; the owner's explicit go is the control.
+- **Next:** #73 (kiosk device details) bumps to `71.0.0.400` with `0063` on `0062`; it is owned by another lane, and coordination is posted on the PR.
+  - Recommended sequence: `.399` in observe mode first, then `.400` as a separate step. If `.400` ships alone, it needs its own full isolated qualification (`.398`@`0059` → `0063`, plus rollback).
+  - After #73, a heartbeat without the kiosk's own token no longer refreshes liveness or OTA readiness, in every enforcement mode. During the observe soak, an "offline" kiosk can mean a token problem.
+- **Residual P2 findings, still on `main`, not regressions from this release:**
+  - anonymous `/api/lookup` badge lookup with predictable badge QRs. This is an owner decision; it likely blocks any public-ready claim.
+  - anonymous kiosk event ingest;
+  - `ota-readiness` writing the binding when UNBOUND;
+  - no CSP;
+  - the instance secret falling back to the internal API token;
+  - anonymous route map and version endpoints;
+  - the #70 unknown-client throttle bucket.
 
 ## Current handoff — Kiosk token observe→enforce rollout (2026-12-03)
 - Branch `agent/claude/kiosk-token-observe`, stacked on #74 (`agent/claude/kiosk-revoke-durable`); migration `0062` follows `0061`.
