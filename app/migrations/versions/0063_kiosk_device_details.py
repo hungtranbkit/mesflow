@@ -2,8 +2,9 @@
 
 Additive and nullable: existing rows keep NULL ("Không rõ" in the UI) until
 their kiosk sends an authenticated heartbeat, and old application code that
-does not know these columns keeps working. Every column is bounded by a CHECK
-so a bug in the app cannot store an oversized or malformed value. No secret
+does not know these columns keeps working. Every device-reported value column
+is bounded by a CHECK so a bug in the app cannot store an oversized or
+malformed value (the two timestamps are plain TIMESTAMPTZ). No secret
 (Wi-Fi password, kiosk token) has a column here.
 
 Reused, not duplicated: firmware_version/build, uptime_seconds, boot_reason

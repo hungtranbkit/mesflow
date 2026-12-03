@@ -441,3 +441,13 @@ def test_ui_module_escapes_device_strings_and_is_loaded_before_app_js():
         assert f'esc(k.{field})' in js or f'reported(k,k.{field})' in js
     html = (ROOT / 'app/mesflow/web/templates/app.html').read_text(encoding='utf-8')
     assert html.index('/static/pages/kiosk-details.js') < html.index('/static/app.js')
+
+
+def test_lone_surrogates_become_null_instead_of_failing_the_heartbeat():
+    # json.loads('"\\ud800"') yields a lone surrogate; it must never raise.
+    import json
+    body = json.loads('{"device_details_version": 1, "wifi_ssid": "ab\\ud800", "server_origin": "http://h\\udfff.example", "mac_address": "84:C7:BB:79:39:6C", "boot_count": 3}')
+    d = kd.from_heartbeat(body)
+    assert d['wifi_ssid'] is None and d['reported_server_origin'] is None
+    assert d['reported_mac'] == '84:C7:BB:79:39:6C' and d['boot_count'] == 3
+    assert kd.ssid('\ud800') is None and kd.origin('https://\ud800') is None

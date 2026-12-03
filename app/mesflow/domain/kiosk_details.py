@@ -42,7 +42,10 @@ RESET_REASONS = frozenset({'POWERON', 'EXT-PIN', 'SW', 'PANIC', 'INT-WDT', 'TASK
 MAX_UPTIME_SECONDS = 10 * 365 * 24 * 3600
 
 _MAC_RE = re.compile(r'^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$')
-_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+# C0/DEL/C1 controls, plus lone UTF-16 surrogates: JSON may carry "\ud800",
+# which json.loads accepts but which cannot be encoded as UTF-8 (it would
+# raise in ssid() or at the database instead of being stored as NULL).
+_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f-\x9f\ud800-\udfff]')
 
 
 def bounded_int(value: Any, low: int, high: int) -> int | None:

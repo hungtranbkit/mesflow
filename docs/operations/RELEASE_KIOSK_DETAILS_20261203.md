@@ -25,8 +25,8 @@ Builds on `71.0.0.399` (#69/#70/#74/#76/#72/#75, schema `0062`). Nothing from th
 
 ## Migration `0063`
 
-- Additive only: 11 nullable columns on `kiosk_identities`, each with a bounded CHECK constraint. No backfill and no data rewrite; existing rows get NULL.
-- Each column is a separate `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` with an inline CHECK and no default. There is no table rewrite. PostgreSQL checks the CHECK against the existing rows, which are all NULL, under a brief ACCESS EXCLUSIVE lock. `kiosk_identities` has one row per kiosk, so this is quick.
+- Additive only: 11 nullable columns on `kiosk_identities`. The 9 device-reported value columns each have a bounded CHECK constraint; the 2 timestamps (`details_verified_at`, `last_unverified_heartbeat_at`) are plain `TIMESTAMPTZ`. No backfill and no data rewrite; existing rows get NULL.
+- Each column is a separate `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, with no default; the value columns carry an inline CHECK. There is no table rewrite. PostgreSQL checks the CHECK against the existing rows, which are all NULL, under a brief ACCESS EXCLUSIVE lock. `kiosk_identities` has one row per kiosk, so this is quick.
 - No secrets are stored. All values are self-reported by the device and never used for authorization.
 
 ## Verify after deploy
