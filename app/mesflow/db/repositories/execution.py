@@ -656,14 +656,30 @@ class KioskRepository:
                 return self._ensure_display_number(cur,row),token
 
     def set_status(self,identity_id:int,status:str,station_id=None):
+        """Admin status change. Leaving ACTIVE REVOKES the credential durably:
+        token_hash is cleared in the same statement (and the DB CHECK
+        ck_kiosk_identities_inactive_no_token forbids a hash on a non-ACTIVE
+        row), so no later status change can revive an old or leaked token
+        (2026-12-03 audit B8). Any open enrollment approval window is closed
+        too. A new credential exists only through an explicit issue path:
+        approve-enrollment + the device's own claim, USB provisioning, or
+        "Cấp token". Returns the row plus previous_status / token_revoked."""
         status=str(status or '').upper()
         if status not in {'PENDING','ACTIVE','DISABLED'}: raise ValueError('invalid kiosk status')
         with transaction() as conn:
             with conn.cursor() as cur:
-                cur.execute("UPDATE kiosk_identities SET status=%s,station_id=COALESCE(%s,station_id),updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *",(status,station_id,identity_id))
-                row=cur.fetchone()
-                if not row: raise NotFoundError('kiosk identity not found')
-                return self._ensure_display_number(cur,row)
+                cur.execute("SELECT status,token_hash<>'' had_token FROM kiosk_identities WHERE id=%s FOR UPDATE",(identity_id,))
+                before=cur.fetchone()
+                if not before: raise NotFoundError('kiosk identity not found')
+                cur.execute("""UPDATE kiosk_identities SET status=%s,station_id=COALESCE(%s,station_id),
+                    token_hash=CASE WHEN %s='ACTIVE' AND status='ACTIVE' THEN token_hash ELSE '' END,
+                    enroll_approved_until=CASE WHEN %s=status THEN enroll_approved_until ELSE NULL END,
+                    enroll_station_id=CASE WHEN %s=status THEN enroll_station_id ELSE NULL END,
+                    updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *""",(status,station_id,status,status,status,identity_id))
+                row=self._ensure_display_number(cur,cur.fetchone())
+                row['previous_status']=before['status']
+                row['token_revoked']=bool(before['had_token'] and not (status=='ACTIVE' and before['status']=='ACTIVE'))
+                return row
 
     def events_for_device(self,device_uuid:str,limit:int=300):
         regular=fetch_all("""SELECT k.*,s.code station_code,e.employee_no,e.name employee_name,o.code operation_code,o.name operation_name
