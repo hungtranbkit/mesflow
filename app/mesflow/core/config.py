@@ -115,6 +115,12 @@ class Settings:
     # checking the password.
     login_max_failures: int = int(os.environ.get("MESFLOW_LOGIN_MAX_FAILURES", "10"))
     login_failure_window_minutes: int = int(os.environ.get("MESFLOW_LOGIN_FAILURE_WINDOW_MINUTES", "15"))
+    # Signed "login device" cookie issued after a successful login. Failures
+    # are counted per device cookie for known devices and in ONE separate
+    # bucket for unknown clients, so a guesser locks out only unknown
+    # clients, never a browser that has logged in before (OWASP device
+    # cookies). Days the cookie stays valid.
+    login_device_cookie_days: int = int(os.environ.get("MESFLOW_LOGIN_DEVICE_COOKIE_DAYS", "180"))
     action_log_enabled: bool = _bool("MESFLOW_ACTION_LOG_ENABLED", "1")
     action_log_get_requests: bool = _bool("MESFLOW_ACTION_LOG_GET_REQUESTS", "0")
     action_log_slow_ms: int = int(os.environ.get("MESFLOW_ACTION_LOG_SLOW_MS", "1500"))

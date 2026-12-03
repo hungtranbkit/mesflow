@@ -52,31 +52,91 @@ def victim(db):
         cur.execute("DELETE FROM users WHERE id=%s", (uid,))
 
 
-def _login(username, password):
-    return requests.post(f'{BASE_URL}/api/auth/login', json={'username': username, 'password': password}, timeout=10)
+def _login(username, password, client=None):
+    return (client or requests).post(f'{BASE_URL}/api/auth/login', json={'username': username, 'password': password}, timeout=10)
 
 
-def test_failed_logins_are_throttled_per_username_even_for_the_right_password(db, victim):
+def _fail(username, n, client=None):
+    for _ in range(n):
+        assert _login(username, 'wrong-' + uuid.uuid4().hex, client).status_code == 401
+
+
+def test_unknown_clients_are_throttled_even_for_the_right_password(db, victim):
     username, password = victim
     assert _login(username, password).status_code == 200          # works before any failure
-    for _ in range(10):
-        assert _login(username, 'wrong-' + uuid.uuid4().hex).status_code == 401
+    _fail(username, 10)
     blocked = _login(username, password)
     assert blocked.status_code == 429, blocked.text
     assert blocked.json()['error'] == 'LOGIN_THROTTLED'
     assert int(blocked.headers['Retry-After']) == 15 * 60
-    # Case variants count against the same account.
-    assert _login(username.upper(), password).status_code == 429
-    # Another account is unaffected.
-    other = _login(f'nobody-{uuid.uuid4().hex[:8]}', 'x')
-    assert other.status_code == 401
+    assert _login(username.upper(), password).status_code == 429   # case variants share the bucket
+    assert _login(f'nobody-{uuid.uuid4().hex[:8]}', 'x').status_code == 401   # other accounts unaffected
+    for _ in range(5):
+        _login(username, password)
     with db.cursor() as cur:
         cur.execute("SELECT count(*) n FROM audit_logs WHERE action='LOGIN_THROTTLED' AND actor_username=%s", (username,))
-        assert cur.fetchone()['n'] >= 1
-        # The window is the only thing holding the lock: age the failures out and it clears.
+        assert cur.fetchone()['n'] == 1                             # audit growth bounded (1/min/bucket)
         cur.execute("UPDATE audit_logs SET created_at=created_at-interval '16 minutes' "
                     "WHERE action='LOGIN_FAILED' AND actor_username=%s", (username,))
-    assert _login(username, password).status_code == 200
+    assert _login(username, password).status_code == 200          # the window is the only lock
+
+
+def test_guessing_cannot_lock_the_user_out_of_a_device_they_already_use(victim):
+    """Account-lockout DoS: an attacker without the user's device cookie
+    exhausts only the unknown-client bucket."""
+    username, password = victim
+    known = requests.Session()
+    assert _login(username, password, known).status_code == 200
+    assert known.cookies.get('mf_login_device')
+    _fail(username, 10)                                             # attacker, no cookie
+    for _ in range(15):                                             # keeps guessing: throttled, not counted
+        assert _login(username, 'wrong-' + uuid.uuid4().hex).status_code == 429
+    assert _login(username, password).status_code == 429           # unknown clients throttled
+    assert _login(username, password, known).status_code == 200   # real user's browser still logs in
+
+
+def test_a_known_device_has_its_own_bounded_bucket(victim):
+    username, password = victim
+    known = requests.Session()
+    assert _login(username, password, known).status_code == 200
+    _fail(username, 10, known)
+    assert _login(username, password, known).status_code == 429   # guessing from a stolen/known device is limited too
+    assert _login(username, password).status_code == 200           # ...without throttling other clients
+
+
+@pytest.mark.parametrize('cookie', ['garbage', 'eyJ1IjoieCJ9.forged.sig'])
+def test_tampered_device_cookie_is_an_unknown_client(victim, cookie):
+    username, password = victim
+    _fail(username, 10)
+    s = requests.Session()
+    s.cookies.set('mf_login_device', cookie, path='/api/auth/login')
+    assert _login(username, password, s).status_code == 429
+
+
+def test_device_cookie_of_another_user_does_not_bypass(db, victim):
+    username, password = victim
+    other = f'throttle-{uuid.uuid4().hex[:10]}'
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO users(username,display_name,password_hash,role,active,must_change_password) "
+                    "VALUES(%s,'Other',%s,'operator',TRUE,FALSE) RETURNING id", (other, generate_password_hash('Other-Pass-9!')))
+        oid = cur.fetchone()['id']
+    try:
+        s = requests.Session()
+        assert _login(other, 'Other-Pass-9!', s).status_code == 200
+        _fail(username, 10)
+        assert _login(username, password, s).status_code == 429
+    finally:
+        with db.cursor() as cur:
+            cur.execute("DELETE FROM audit_logs WHERE actor_username=%s", (other,))
+            cur.execute("DELETE FROM users WHERE id=%s", (oid,))
+
+
+def test_device_cookie_is_httponly_and_scoped_to_the_login_endpoint(victim):
+    username, password = victim
+    r = _login(username, password)
+    header = r.headers.get('Set-Cookie', '')
+    cookie = next(c for c in header.split(', mf') if 'login_device' in c)
+    assert 'HttpOnly' in cookie and 'Path=/api/auth/login' in cookie and 'SameSite=Lax' in cookie
 
 
 def test_throttle_uses_the_partial_index(db):
