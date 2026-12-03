@@ -67,6 +67,22 @@ def admin():
     return s
 
 
+@pytest.fixture(scope='module')
+def approver(db):
+    """A second admin, distinct from the activator ('admin'), for four-eyes approval."""
+    from werkzeug.security import generate_password_hash
+    username, password = f'qa-approver-{uuid.uuid4().hex[:8]}', 'Test@123456'
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO users(username,display_name,password_hash,role,active,must_change_password) "
+                    "VALUES(%s,'QA Approver',%s,'admin',TRUE,FALSE) RETURNING id", (username, generate_password_hash(password)))
+        user_id = cur.fetchone()['id']
+    s = requests.Session()
+    assert s.post(f'{STANDBY_URL}/api/auth/login', json={'username': username, 'password': password}, timeout=10).status_code == 200
+    yield s
+    with db.cursor() as cur:
+        cur.execute('DELETE FROM users WHERE id=%s', (user_id,))
+
+
 @pytest.fixture()
 def node(admin, db, seeded_factory, all_day_test_shift, tmp_path):
     g = seeded_factory
@@ -123,7 +139,7 @@ def _sync(n):
             for r in n['svc'].journal.q('SELECT event_id,sync_state,sync_result FROM events ORDER BY seq')}
 
 
-def test_e2e_confirmed_path_lost_ack_original_time_and_approved_handback(node, db, admin):
+def test_e2e_confirmed_path_lost_ack_original_time_and_approved_handback(node, db, approver):
     n, svc, proxy = node, node['svc'], node['proxy']
     assert svc.refresh_snapshot()['accepted'] is True
     assert {m for m, p in proxy.calls if p.startswith('/api/standby')} == {'GET'}, 'normal mode must only GET'
@@ -168,13 +184,13 @@ def test_e2e_confirmed_path_lost_ack_original_time_and_approved_handback(node, d
     assert exc.value.code == 'STANDBY_NOT_ACTIVE'
     assert svc.poll_handback(n['station'])['state'] != 'APPROVED'
     assert svc.mode(n['station']) != 'NORMAL'
-    r = admin.post(f"{API}/admin/handbacks/{hb['handback_id']}/approve", json={'note': 'QA approve'}, timeout=15)
+    r = approver.post(f"{API}/admin/handbacks/{hb['handback_id']}/approve", json={'note': 'QA approve'}, timeout=15)
     assert r.status_code == 200, r.text
     assert svc.poll_handback(n['station'])['state'] == 'APPROVED'
     assert svc.mode(n['station']) == 'NORMAL'
 
 
-def test_e2e_partition_override_is_quarantined_and_blocks_handback(node, db, admin):
+def test_e2e_partition_override_is_quarantined_and_blocks_handback(node, db, approver):
     n, svc = node, node['svc']
     assert svc.refresh_snapshot()['accepted'] is True
     act = _activate(n, override=True)                    # Main reachable: admin-only override
@@ -185,11 +201,11 @@ def test_e2e_partition_override_is_quarantined_and_blocks_handback(node, db, adm
     assert [s for s, _ in _sync(n).values()] == ['QUARANTINED']
     assert _sessions(db, n['employee_id']) == [], 'provisional event applied without review'
     hb = svc.request_handback(n['station'], 'admin')
-    r = admin.post(f"{API}/admin/handbacks/{hb['handback_id']}/approve", json={'note': 'QA too early'}, timeout=15)
+    r = approver.post(f"{API}/admin/handbacks/{hb['handback_id']}/approve", json={'note': 'QA too early'}, timeout=15)
     assert r.status_code == 409, r.text
-    r = admin.post(f"{API}/admin/events/{a['event_id']}/resolve", json={'action': 'discard', 'note': 'QA partition discard'}, timeout=15)
+    r = approver.post(f"{API}/admin/events/{a['event_id']}/resolve", json={'action': 'discard', 'note': 'QA partition discard'}, timeout=15)
     assert r.status_code == 200, r.text
-    r = admin.post(f"{API}/admin/handbacks/{hb['handback_id']}/approve", json={'note': 'QA approve'}, timeout=15)
+    r = approver.post(f"{API}/admin/handbacks/{hb['handback_id']}/approve", json={'note': 'QA approve'}, timeout=15)
     assert r.status_code == 200, r.text
     assert svc.poll_handback(n['station'])['state'] == 'APPROVED'
 
@@ -243,3 +259,17 @@ def test_e2e_qc_hold_from_real_snapshot_fails_closed(node, db, api):
     _activate(n)
     r = svc.record_event(_ev(n, 'START'))
     assert r['status'] == 'REJECTED' and 'QC_HOLD' in r['reasons'], r
+
+
+@pytest.mark.xfail(strict=True, reason='GAP vs #81 §7.3/§8: Main does not enforce approver != activator '
+                   '(approve_handback/resolve accept the same user who activated emergency offline)')
+def test_e2e_four_eyes_activator_cannot_approve_own_handback(node, db, admin):
+    n, svc, proxy = node, node['svc'], node['proxy']
+    assert svc.refresh_snapshot()['accepted'] is True
+    proxy.main_down = True
+    _activate(n)                                          # activated by 'admin'
+    svc.record_event(_ev(n, 'START'))
+    svc.upload_all()
+    hb = svc.request_handback(n['station'], 'admin')
+    r = admin.post(f"{API}/admin/handbacks/{hb['handback_id']}/approve", json={'note': 'self approve'}, timeout=15)
+    assert r.status_code in (403, 409), f'activator approved own handback: {r.status_code}'
