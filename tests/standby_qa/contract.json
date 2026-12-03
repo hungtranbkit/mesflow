@@ -1,0 +1,22 @@
+{
+  "status": "pending",
+  "design": "PR #81 docs/business-continuity/09-main-first-local-standby.md",
+  "observed_implementation": "none pushed as of 2026-12-03 (Dell lane dt_152443e9ce614f38: migration 0064 + /api/standby/v1, announced not pushed)",
+  "candidate_prefixes": ["/api/standby/v1", "/api/emergency/v1"],
+  "flag_env_candidates": ["STANDBY_ENABLED", "EMERGENCY_IMPORT_ENABLED", "MESFLOW_STANDBY_ENABLED"],
+  "dev_thresholds_note": "warn 1h / block START 12h are DEV test defaults only, NOT production-approved",
+  "logical_operations": {
+    "snapshot_fetch": "GET signed/aged read-only snapshot (today: GET /api/kiosk/offline-snapshot)",
+    "register_claim": "register emergency window/claim for a station (idempotent, CLAIM_EXISTS)",
+    "import_events": "staging import batch <=25, idempotent by client_event_id + payload hash",
+    "manifest": "local_seq min/max/count -> missing_seq",
+    "reconcile": "read-only conflict report",
+    "apply": "approver != activator, idempotent request_id, no force",
+    "handback": "approver != activator, preconditions, releases claim"
+  },
+  "binding": {
+    "main_adapter_env": "STANDBY_QA_MAIN_ADAPTER",
+    "local_adapter_env": "STANDBY_QA_LOCAL_ADAPTER",
+    "local_child_spec_env": "STANDBY_QA_LOCAL_CHILD"
+  }
+}
