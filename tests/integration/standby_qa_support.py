@@ -107,7 +107,10 @@ def node(admin, db, seeded_factory, all_day_test_shift, tmp_path):
     with db.cursor() as cur:
         cur.execute('DELETE FROM qc_inspections WHERE operation_id=%s', (g['operation_id'],))
         cur.execute('DELETE FROM kiosk_client_events WHERE kiosk_id=%s', ('STANDBY:' + node_id,))
-        for t in ('standby_import_events', 'standby_handbacks', 'standby_station_grants'):
+        for t in ('standby_import_events', 'standby_handbacks', 'standby_station_grants', 'standby_decisions'):
+            cur.execute("SELECT to_regclass(%s) r", (t,))
+            if cur.fetchone()['r'] is None:          # table absent on older 0064 revisions
+                continue
             cur.execute(f'DELETE FROM {t} WHERE node_id=%s', (node_id,))
         cur.execute('DELETE FROM standby_nodes WHERE node_id=%s', (node_id,))
 
@@ -138,3 +141,48 @@ def _sync(n):
             for r in n['svc'].journal.q('SELECT event_id,sync_state,sync_result FROM events ORDER BY seq')}
 
 
+
+
+# --- contracts v1.1 (PR #83 @ 49b7232): staging-first, four-eyes decisions, drain/freeze ----------
+
+def main_rows(db, node_id):
+    with db.cursor() as cur:
+        cur.execute('SELECT event_id::text e, state, reason_code, review_reasons FROM standby_import_events '
+                    'WHERE node_id=%s ORDER BY seq', (node_id,))
+        return {r['e']: r for r in cur.fetchall()}
+
+
+def drain_freeze(n, who='admin'):
+    """Operator closes the station: DRAINING, then FROZEN (carry over anything still open)."""
+    svc = n['svc']
+    svc.drain(station_code=n['station'], username=who, pin=PIN, reason='QA drain for handback')
+    if svc.mode(n['station']) == 'DRAINING':
+        svc.freeze(station_code=n['station'], username=who, pin=PIN, reason='QA freeze, carry over')
+    assert svc.mode(n['station']) == 'FROZEN', svc.mode(n['station'])
+
+
+def preview(sess, n, ids=None, action='apply'):
+    q = {'node_id': n['id'], 'station_code': n['station'], 'action': action}
+    if ids:
+        q['event_ids'] = ','.join(ids)
+    r = sess.get(f'{API}/admin/preview', params=q, timeout=15)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def decide(sess, n, ids, manifest, action='apply', decision_id=None, note='QA batch decision'):
+    return sess.post(f'{API}/admin/decisions', json={
+        'decision_id': decision_id or str(uuid.uuid4()), 'node_id': n['id'], 'station_code': n['station'],
+        'action': action, 'event_ids': list(ids), 'manifest_sha256': manifest, 'note': note}, timeout=30)
+
+
+def approve_all(sess, n):
+    """Second person applies every staged event that has no hard conflict."""
+    p = preview(sess, n)
+    ids = [i for i in p['event_ids'] if i not in p['hard']]
+    if not ids:
+        return None
+    r = decide(sess, n, ids, preview(sess, n, ids)['manifest_sha256'])
+    assert r.status_code == 200, r.text
+    n['svc'].upload_all()                              # refresh the node's sync labels from Main's ledger
+    return r.json()
