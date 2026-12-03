@@ -26,9 +26,10 @@
   - **Lockout-DoS resistant (OWASP device cookies):** a successful login sets the signed `mf_login_device` cookie (itsdangerous, salt `mesflow-login-device-v1`, HttpOnly, SameSite=Lax, Path=/api/auth/login, `MESFLOW_LOGIN_DEVICE_COOKIE_DAYS`, default 180).
   - **Buckets:** failures are counted per cookie nonce (`details_json.device`), plus ONE bucket for unknown clients (`device=''`). A guesser throttles only unknown clients; the user's known browsers keep working.
   - **Cookies that don't count:** tampered cookies, cookies signed with another key, and cookies issued to another user are all treated as unknown clients.
+  - **Kiosk-mode logins** (shared walk-up terminals) never get the device cookie and stay unknown clients.
   - **Bounded audit growth:** `LOGIN_THROTTLED` is written at most once per minute per bucket (`recently_throttled`).
 - **Migration `0060_audit_login_failure_index`:** a partial index on `LOGIN_FAILED` rows, built CONCURRENTLY, with a downgrade.
-- **Tests:** `tests/test_login_hardening_unit.py` and `tests/integration/test_login_hardening_pg.py` (36 pass on an isolated stack).
+- **Tests:** `tests/test_login_hardening_unit.py` and `tests/integration/test_login_hardening_pg.py` (37 pass on an isolated stack; unit/static/behavior 1540 passed, 58 skipped).
 - **Residual:**
   - A new or unknown device can be throttled for the window while an attack is going on.
   - There is no per-IP limit (`X-Forwarded-For` is spoofable behind the tunnel).
