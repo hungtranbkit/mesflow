@@ -110,6 +110,11 @@ class Settings:
     # token on bind/connect -- logs a warning on every use, same spirit as
     # allow_legacy_kiosk_autobind above.
     allow_legacy_unauthenticated_rebind: bool = _bool("MESFLOW_ALLOW_LEGACY_UNAUTHENTICATED_REBIND", "0")
+    # Failed-login throttle per username (0 disables). Counted from the
+    # LOGIN_FAILED audit rows; a throttled attempt answers 429 without
+    # checking the password.
+    login_max_failures: int = int(os.environ.get("MESFLOW_LOGIN_MAX_FAILURES", "10"))
+    login_failure_window_minutes: int = int(os.environ.get("MESFLOW_LOGIN_FAILURE_WINDOW_MINUTES", "15"))
     action_log_enabled: bool = _bool("MESFLOW_ACTION_LOG_ENABLED", "1")
     action_log_get_requests: bool = _bool("MESFLOW_ACTION_LOG_GET_REQUESTS", "0")
     action_log_slow_ms: int = int(os.environ.get("MESFLOW_ACTION_LOG_SLOW_MS", "1500"))

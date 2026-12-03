@@ -32,6 +32,22 @@ from mesflow.web.auth import admin_required
 from mesflow.domain.events import event_bus
 from mesflow.domain.event_handlers import register_default_handlers
 
+
+def safe_next_url(value, default='/app'):
+    """Post-login destination: a same-origin path only. /login?next= used to
+    flow verbatim into location.href, so next=https://evil.example was an open
+    redirect and next=javascript:... ran script in the MESFlow origin right
+    after the user authenticated (2026-12-03 trust-boundary audit)."""
+    from urllib.parse import urlsplit
+    v=str(value or '').strip()
+    if (not v.startswith('/') or v.startswith('//') or '\\' in v
+            or any(ord(c)<32 or ord(c)==127 for c in v)):
+        return default
+    parts=urlsplit(v)
+    if parts.scheme or parts.netloc:
+        return default
+    return v
+
 def _is_direct_local_request():
     """Direct localhost diagnostics only; requests forwarded by nginx are excluded."""
     host=(request.host or "").rsplit(":",1)[0].strip("[]").lower()
@@ -306,7 +322,7 @@ def create_app():
         return render_template(
             'login.html',
             version=__version__,
-            next_url=request.args.get('next') or '/app',
+            next_url=safe_next_url(request.args.get('next')),
             test_auto_login=(
                 not manual
                 and settings.test_auto_login
@@ -504,6 +520,22 @@ def create_app():
         # technical action_logs trace. Never logs the submitted password.
         b=request.get_json(silent=True) or {}
         username=str(b.get('username','')).strip()
+        # Failed-login throttle (2026-12-03 audit: no limit existed, and the
+        # form pre-fills `admin`). Counted from the LOGIN_FAILED audit rows
+        # this handler already writes, per username, before the password is
+        # even checked, so a throttled guess learns nothing.
+        if settings.login_max_failures>0 and username:
+            try:
+                recent=AuditRepository().recent_login_failures(username,settings.login_failure_window_minutes)
+            except Exception:
+                recent=0
+            if recent>=settings.login_max_failures:
+                try: AuditRepository().log(username,'LOGIN_THROTTLED','user','',{'failures':recent,'window_minutes':settings.login_failure_window_minutes})
+                except Exception: pass
+                resp=jsonify(ok=False,error='LOGIN_THROTTLED',
+                             message=f'Quá nhiều lần đăng nhập sai. Thử lại sau {settings.login_failure_window_minutes} phút.')
+                resp.headers['Retry-After']=str(settings.login_failure_window_minutes*60)
+                return resp,429
         u=UserRepository().get_by_username(username)
         if not u or not u['active'] or not check_password_hash(u['password_hash'],str(b.get('password',''))):
             try: AuditRepository().log(username,'LOGIN_FAILED','user','',{'reason':'inactive' if u and not u['active'] else 'invalid_credentials'})

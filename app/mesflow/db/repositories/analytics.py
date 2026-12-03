@@ -37,6 +37,11 @@ class AuditRepository:
                 cur.execute("""INSERT INTO audit_logs(actor_username,action,entity_type,entity_id,details_json)
                 VALUES(%s,%s,%s,%s,%s) RETURNING *""",(actor_username or '',action,entity_type,entity_id,json.dumps(details or {},ensure_ascii=False)))
                 return cur.fetchone()
+    def recent_login_failures(self,username:str,window_minutes:int)->int:
+        row=fetch_one("""SELECT count(*) n FROM audit_logs WHERE action='LOGIN_FAILED'
+            AND lower(actor_username)=lower(%s) AND created_at>CURRENT_TIMESTAMP-make_interval(mins=>%s)""",
+            (username,int(window_minutes)))
+        return int((row or {}).get('n') or 0)
     def list(self,limit:int=200,action:str='',entity_type:str='',entity_id:str='',actor:str='',
              employee_id:int|None=None,date_from:str='',date_to:str='',correlation_id:str='',category:str=''):
         # Business Audit Trail filters (Nhật ký nghiệp vụ) -- Time/User/

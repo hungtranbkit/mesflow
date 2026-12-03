@@ -1,5 +1,15 @@
 # MESFlow project snapshot — 2026-12-02
 
+
+## Current handoff — Login hardening (2026-12-03 trust-boundary audit)
+- Branch `agent/claude/login-hardening` off main `9801f94`.
+  - **Post-login redirect:** `/login?next=` used to reach `location.href` unchecked. That was an open redirect, and with `javascript:` it ran script in the origin. `web/app.py` `safe_next_url()` now allows same-origin paths only, and `static/login.js` `safeNext()` repeats the check.
+  - **Login throttle:** `/api/auth/login` now has a per-username failed-login throttle (`MESFLOW_LOGIN_MAX_FAILURES`, default 10, `MESFLOW_LOGIN_FAILURE_WINDOW_MINUTES`, default 15, 0 disables). It counts the existing `LOGIN_FAILED` audit rows, returns 429 `LOGIN_THROTTLED` with `Retry-After` without checking the password, and audits `LOGIN_THROTTLED`.
+  - **Migration `0060_audit_login_failure_index`:** a partial index, built CONCURRENTLY, with a downgrade.
+- **Tests:** `tests/test_login_hardening_unit.py` and `tests/integration/test_login_hardening_pg.py`.
+- **Local isolated stack:** 185 passed, 1 skipped (login, auth and request-layer files). Against an unfixed API, 9 of 12 fail (mutation check).
+- **Residual:** a known username can be locked out for the window (deliberate). There is no per-IP limit, because behind the tunnel `X-Forwarded-For` is spoofable. There is no CSP header (P2).
+
 ## Current handoff — DEV snapshot sanitizer + preflight (mesflow#64, PR #65 merged)
 - **2026-12-03 — #66 merged** as `824ac3bdb593fe9b4acc28423c73f90928ddb4f0` (squash; tree identical to the reviewed `3b2011f`).
   - **CI gap closed:** branch `agent/claude/dev-snapshot-docs-scan-64` makes `Dockerfile.test` copy `docs/` and the root `*.md`. Before this, the Markdown scan and runbook test passed vacuously in CI.
