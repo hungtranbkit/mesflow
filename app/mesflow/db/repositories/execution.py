@@ -281,7 +281,7 @@ class KioskRepository:
             raise RepositoryError('invalid kiosk token')
         return row
     # Identity columns an authenticated heartbeat refreshes, and the device
-    # details (migration 0062) it reports. Unauthenticated heartbeats touch
+    # details (migration 0063) it reports. Unauthenticated heartbeats touch
     # none of them -- see record_unverified_heartbeat().
     _HB_IDENTITY_FIELDS=('firmware_version','firmware_build','hardware_model','hardware_profile','firmware_artifact_id',
                          'ota_capable','boot_id','uptime_seconds','boot_reason')

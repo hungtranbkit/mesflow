@@ -403,25 +403,26 @@ def test_overview_stays_role_gated_and_no_new_public_route():
     assert 'ki.token_hash' not in overview
 
 
-def test_migration_graph_has_one_head_and_0062_follows_0061():
+def test_migration_graph_has_one_head_and_0063_follows_0062():
     # Alembic's own resolver over the real versions directory, not a
-    # hand-parsed guess: exactly one head, and 0062 sits on 0061 (#74) which
-    # sits on 0060 (#70).
+    # hand-parsed guess: exactly one head, and 0063 sits on 0062 (#76), 0061
+    # (#74) and 0060 (#70).
     from alembic.config import Config
     from alembic.script import ScriptDirectory
     config = Config()
     config.set_main_option('script_location', str(ROOT / 'app/migrations'))
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ['0062_kiosk_device_details']
-    assert script.get_revision('0062_kiosk_device_details').down_revision == '0061_kiosk_inactive_no_token'
+    assert script.get_heads() == ['0063_kiosk_device_details']
+    assert script.get_revision('0063_kiosk_device_details').down_revision == '0062_kiosk_token_observations'
+    assert script.get_revision('0062_kiosk_token_observations').down_revision == '0061_kiosk_inactive_no_token'
     assert script.get_revision('0061_kiosk_inactive_no_token').down_revision == '0060_audit_login_failure_index'
     chain = [rev.revision for rev in script.walk_revisions('base', 'heads')]
-    assert len(chain) == len(set(chain)) and chain[0] == '0062_kiosk_device_details'
+    assert len(chain) == len(set(chain)) and chain[0] == '0063_kiosk_device_details'
 
 
 def test_migration_is_additive_bounded_and_stores_no_secret():
     import re
-    text = (ROOT / 'app/migrations/versions/0062_kiosk_device_details.py').read_text(encoding='utf-8')
+    text = (ROOT / 'app/migrations/versions/0063_kiosk_device_details.py').read_text(encoding='utf-8')
     assert 'octet_length(wifi_ssid) BETWEEN 1 AND 32' in text
     assert 'boot_count BETWEEN 0 AND 4294967295' in text and 'abnormal_boot_streak BETWEEN 0 AND 255' in text
     for reason in kd.RESET_REASONS:

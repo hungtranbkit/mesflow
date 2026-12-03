@@ -206,6 +206,8 @@ def test_steady_heartbeats_do_not_rewrite_the_identity_row(db, api, kiosks):
         cur.execute('SELECT xmin::text x, firmware_version, uptime_seconds FROM kiosk_identities WHERE device_uuid=%s', (device,))
         row = cur.fetchone()
     assert row['x'] != first and row['firmware_version'] == '7.2.0' and row['uptime_seconds'] == 3680
+    # No audit row per heartbeat.
+    with db.cursor() as cur:
         cur.execute("SELECT COUNT(*) n FROM audit_logs WHERE entity_type='kiosk_identity' AND entity_id=(SELECT id::text FROM kiosk_identities WHERE device_uuid=%s) AND action ILIKE '%%HEARTBEAT%%'", (device,))
         assert cur.fetchone()['n'] == 0
 
@@ -241,7 +243,7 @@ def test_overview_with_details_is_admin_manager_only(db, role):
             cur.execute('DELETE FROM users WHERE id=%s', (user_id,))
 
 
-# ---- migration 0061 -> 0062 on a scratch database ---------------------------
+# ---- migration 0062 -> 0063 on a scratch database ---------------------------
 APP_DIR = '/workspace/app'
 BASE_DSN = os.environ.get('DATABASE_URL', 'postgresql://mesflow_test:mesflow_test_password@postgres-test:5432/mesflow_test')
 
@@ -255,13 +257,13 @@ def _alembic(*args, dsn):
     return subprocess.run(['alembic', *args], cwd=APP_DIR, env=env, capture_output=True, text=True)
 
 
-def test_upgrade_0061_to_0062_keeps_rows_downgrades_and_reupgrades():
+def test_upgrade_0062_to_0063_keeps_rows_downgrades_and_reupgrades():
     name = f'mesflow_kd_scratch_{uuid.uuid4().hex[:10]}'
     with psycopg.connect(_dsn('postgres'), autocommit=True) as admin:
         admin.execute(f'CREATE DATABASE "{name}"')
     dsn = _dsn(name)
     try:
-        r = _alembic('upgrade', '0061_kiosk_inactive_no_token', dsn=dsn)
+        r = _alembic('upgrade', '0062_kiosk_token_observations', dsn=dsn)
         assert r.returncode == 0, r.stderr[-2000:]
         with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as conn:
             conn.execute("""INSERT INTO kiosk_identities(device_uuid,device_name,status,token_hash,firmware_version,last_ip)
@@ -269,12 +271,12 @@ def test_upgrade_0061_to_0062_keeps_rows_downgrades_and_reupgrades():
         r = _alembic('upgrade', 'head', dsn=dsn)
         assert r.returncode == 0, r.stderr[-2000:]
         with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as conn:
-            assert conn.execute('SELECT version_num FROM alembic_version').fetchall() == [{'version_num': '0062_kiosk_device_details'}]
+            assert conn.execute('SELECT version_num FROM alembic_version').fetchall() == [{'version_num': '0063_kiosk_device_details'}]
             row = conn.execute("SELECT * FROM kiosk_identities WHERE device_uuid='KD-LEGACY-1'").fetchone()
             assert row['firmware_version'] == '4.0.0' and row['last_ip'] == '10.0.0.9' and row['token_hash'] == 'abc'
             for key in ('wifi_ssid', 'reported_mac', 'boot_count', 'reset_reason', 'details_verified_at'):
                 assert row[key] is None, key
-        r = _alembic('downgrade', '0061_kiosk_inactive_no_token', dsn=dsn)
+        r = _alembic('downgrade', '0062_kiosk_token_observations', dsn=dsn)
         assert r.returncode == 0, r.stderr[-2000:]
         with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as conn:
             cols = {x['column_name'] for x in conn.execute(

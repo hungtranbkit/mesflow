@@ -11,11 +11,12 @@ Reused, not duplicated: firmware_version/build, uptime_seconds, boot_reason
 """
 from alembic import op
 
-revision = "0062_kiosk_device_details"
-# Parent chosen from the real graph: 0059 -> 0060_audit_login_failure_index
-# (#70) -> 0061_kiosk_inactive_no_token (#74), both on the kiosk-trust
-# integration branch (#75). One head; see test_kiosk_device_details_unit.
-down_revision = "0061_kiosk_inactive_no_token"
+revision = "0063_kiosk_device_details"
+# Parent from the real graph, not notes: 0059 -> 0060_audit_login_failure_index
+# (#70) -> 0061_kiosk_inactive_no_token (#74) -> 0062_kiosk_token_observations
+# (#76, the backend lane's token telemetry). Agreed merge order:
+# #74 -> #76 -> #72 -> #75 -> #73. One head; see test_kiosk_device_details_unit.
+down_revision = "0062_kiosk_token_observations"
 branch_labels = None
 depends_on = None
 
