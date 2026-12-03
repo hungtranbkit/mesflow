@@ -1,4 +1,0 @@
-# file: /home/mac/workspace/mesflow-kiosk-details-20261203/app/mesflow/web/internal_ota.py
-# hypothesis_version: 6.140.2
-
-[200, 401, 403, 404, '/api/internal/kiosks', 'AUTH_REQUIRED', 'FORBIDDEN', 'INSTANCE_UNVERIFIED', 'NOT_FOUND', 'VERIFIED', 'X-Kiosk-Token', 'device_uuid', 'instance_id', 'instance_state', 'internal_ota', 'ota_ready', 'reason', 'state']

@@ -1,4 +1,0 @@
-# file: /home/mac/workspace/mesflow-kiosk-details-20261203/app/mesflow/domain/kiosk_details.py
-# hypothesis_version: 6.140.2
-
-[-127, 200, 365, 443, 3600, 32767, 1000000000, ',', '-', '-?\\d{1,12}', '.', '.internal', '.lan', '.local', '.localhost', '.test', '/', '00:00:00:00:00:00', ':', 'DEV', 'FF:FF:FF:FF:FF:FF', 'PROD', 'UNKNOWN', '[\\x00-\\x1f\\x7f-\\x9f]', 'details', 'http', 'https', 'ip', 'local_ip', 'localhost', 'mac', 'reported_local_ip', 'reported_mac', 'reset_count', 'server_origin', 'uptime_seconds', 'utf-8', 'v', 'wifi_rssi', 'wifi_ssid']

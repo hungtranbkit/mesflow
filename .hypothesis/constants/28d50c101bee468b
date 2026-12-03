@@ -1,4 +1,0 @@
-# file: /home/mac/workspace/mesflow-kiosk-details-20261203/app/mesflow/domain/expected_time.py
-# hypothesis_version: 6.140.2
-
-[0.0, 0.005, 0.01, 1.0, 60.0, 'calculated_seconds', 'cell', 'code', 'delta_seconds', 'expected_total_cell', 'formula', 'has_source', 'id', 'implied_multiplier', 'mismatch', 'mismatch_operations', 'name', 'operation_count', 'part_id', 'planned_quantity', 'row_end', 'row_start', 'sheet', 'source_is_partial', 'source_row_end', 'source_row_start', 'source_seconds', 'source_sheet', 'tolerance_seconds']

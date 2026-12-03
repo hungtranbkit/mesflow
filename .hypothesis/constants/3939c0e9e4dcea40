@@ -1,4 +1,0 @@
-# file: /home/mac/workspace/mesflow-kiosk-details-20261203/app/mesflow/reporting/xlsx.py
-# hypothesis_version: 6.140.2
-
-[0.0, 0.25, 0.45, 0.5, 100.0, 86400.0, ' | ', ' | CẢNH BÁO: ', '#,##0', '#,##0.##', '#B8C2CC', '#D9EAF7', '#F2F5F8', '&', '&&', '&L&8MESFlow · ', '&R&8Trang &P/&N', "'", '0.0%', 'Bộ lọc: không', 'D9EAF7', '[]:*?/\\', '[h]:mm:ss', 'align', 'author', 'bg_color', 'bold', 'border', 'border_color', 'center', 'comments', 'dataset_title', 'dd/mm/yyyy', 'dd/mm/yyyy hh:mm', 'filters', 'font_size', 'generated_at', 'history', 'in_memory', 'italic', 'landscape', 'openpyxl', 'remove_timezone', 's', 'solid', 'strings_to_formulas', 'strings_to_numbers', 'strings_to_urls', 'subject', 'text_wrap', 'title', 'top', 'valign', 'vcenter', 'xlsxwriter']
