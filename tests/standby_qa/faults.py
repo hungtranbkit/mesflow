@@ -91,7 +91,10 @@ def _child() -> None:  # runs in the subprocess
     if mode == 'diskfull':
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
         db = Path(os.environ['STANDBY_QA_DB'])
-        sizes = [f.stat().st_size for f in db.parent.glob(db.name + '*') if f.is_file()]
+        files = []
+        for c in db.parent.glob(db.name + '*'):   # the db file itself, -wal/-shm, or an implementation data dir
+            files += [c] if c.is_file() else [x for x in c.rglob('*') if x.is_file()]
+        sizes = [x.stat().st_size for x in files]
         limit = max(sizes + [0]) + int(json.loads(os.environ['STANDBY_QA_EXTRA'])['slack'])
         resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
     errors = 0

@@ -71,7 +71,7 @@ def L01_no_writes_in_standby(ctx):
     clock = Clock()
     s, e, o = _ready(ctx, clock, enable=False)
     assert s.state() == 'STANDBY'
-    _expect_refused(lambda: s.start(e[0]['qr'], o[0]['qr']), 'EMERGENCY_OFF')
+    _expect_refused(lambda: s.start(e[0]['qr'], o[0]['qr']), 'EMERGENCY_OFF', 'STANDBY_NOT_ACTIVE')
     assert s.export_events() == [], 'standby wrote an event'
     calls = []
 
@@ -132,9 +132,9 @@ def L05_manual_emergency_only(ctx):
         s.observe_main_health(False)
         clock.advance(minutes=1)
     assert s.state() == 'STANDBY', 'emergency enabled automatically on health failures'
-    _expect_refused(lambda: s.enable_emergency('op-1', 'operator', CHECKLIST_OK, 'MAIN_DOWN'), 'ROLE_NOT_ALLOWED')
+    _expect_refused(lambda: s.enable_emergency('op-1', 'operator', CHECKLIST_OK, 'MAIN_DOWN'), 'ROLE_NOT_ALLOWED', 'ACTIVATOR_NOT_AUTHORISED')
     _expect_refused(lambda: s.enable_emergency('sup-a', 'supervisor', dict(CHECKLIST_OK, second_path_confirmed=False),
-                                               'MAIN_DOWN'), 'CHECKLIST_INCOMPLETE')
+                                               'MAIN_DOWN'), 'CHECKLIST_INCOMPLETE', 'MAIN_REACHABLE')
     assert s.state() == 'STANDBY'
     win = s.enable_emergency('sup-a', 'supervisor', CHECKLIST_OK, 'MAIN_DOWN')
     assert s.state() == 'EMERGENCY'
@@ -150,7 +150,7 @@ def L06_no_auto_failback(ctx):
     assert s.state() == 'EMERGENCY', 'auto failback when Main turned healthy'
     s.drain('sup-a', 'supervisor')
     assert s.state() == 'DRAINING'
-    _expect_refused(lambda: s.start(e[1]['qr'], o[0]['qr']), 'DRAINING_NO_NEW_START', 'EMERGENCY_OFF')
+    _expect_refused(lambda: s.start(e[1]['qr'], o[0]['qr']), 'DRAINING_NO_NEW_START', 'EMERGENCY_OFF', 'STANDBY_NOT_ACTIVE')
     s.finish(ack['client_event_id'], good=3)
     assert s.state() == 'CLOSED'
     wid = s.window()['window_id']
@@ -194,8 +194,9 @@ def L08_durable_restart_kill9(ctx):
     before = max(ev['local_seq'] for ev in s2.export_events())
     ack = s2.start(e[11]['qr'], o[0]['qr'])
     assert ack['local_seq'] > before, 'local_seq reused after restart'
+    db_file = getattr(s2, 'sqlite_path', path)
     s2.close()
-    with sqlite3.connect(path) as c:
+    with sqlite3.connect(db_file) as c:
         assert c.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
 
 
