@@ -19,7 +19,7 @@ def test_reenroll_button_only_on_active_hardware_kiosks():
 
 
 def test_reenroll_uses_audited_status_route_with_pending_only():
-    fn = _block(APP, 'const reenrollKiosk=async(', 'const issueKioskToken=async(')
+    fn = _block(APP, 'const reenrollKiosk=async(', 'const lockKiosk=async(')
     assert "/api/kiosk-management/${Number(identityId)}/status" in fn
     assert "JSON.stringify({status:'PENDING'})" in fn
     assert "status:'ACTIVE'" not in fn and '/approve' not in fn and 'd.token' not in fn  # never reveals or issues a token
@@ -35,5 +35,16 @@ def test_ui_never_sets_status_active_via_status_route():
 def test_lock_button_uses_status_disabled():
     card = _block(APP, "document.getElementById('kmList').innerHTML", "document.querySelectorAll('[data-issue-token]')")
     assert 'data-lock-kiosk=' in card
-    fn = _block(APP, 'const lockKiosk=async(', 'const issueKioskToken=async(')
+    fn = _block(APP, 'const lockKiosk=async(', '// A kiosk writes to the real production record')
     assert "JSON.stringify({status:'DISABLED'})" in fn and "status:'ACTIVE'" not in fn
+
+
+def test_issue_token_only_offered_for_browser_kiosks():
+    # An ESP cannot consume a /kiosk?token= link; showing its token is pure exposure.
+    card = _block(APP, "document.getElementById('kmList').innerHTML", "document.querySelectorAll('[data-issue-token]')")
+    assert "${/^WEB-/i.test(x.device_uuid||'')?`<button class=\"btn mini\" type=\"button\" data-issue-token=" in card
+
+
+def test_issue_token_comment_stays_with_its_function():
+    i = APP.index('Issuing replaces any previous token')
+    assert APP.index('const issueKioskToken=async(') - i < 400
