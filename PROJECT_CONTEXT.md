@@ -7,7 +7,7 @@
 - Branch `agent/claude/kiosk-token-observe`, stacked on #74 (`agent/claude/kiosk-revoke-durable`); migration `0062` follows `0061`.
 - **Why:** ESP firmware treats a 403 on START/FINISH as a final business rejection and DROPS the transaction (review of #69). Enforcing #69's own-token gate on a kiosk with a missing or mismatched token would silently lose work.
 - **`MESFLOW_KIOSK_TOKEN_ENFORCEMENT`** = `enforce` (default; any value other than `observe`) or `observe`. In observe mode, failing requests on the token-gated routes are allowed but recorded.
-- **`kiosk_token_observations`** (device_uuid, route, reason ok|missing|mismatch, last_outcome telemetry|refused|allowed_observe|allowed_bridge, hits, first/last seen):
+- **`kiosk_token_observations`** (device_uuid, route, reason ok|missing|mismatch, outcome telemetry|refused|allowed_observe|allowed_bridge as part of the key, hits, first/last seen; heartbeat telemetry sampled at most once per key per minute):
   - written on every gated-route failure;
   - written on every `/api/station/heartbeat` as telemetry; the heartbeat never refuses;
   - never stores the token itself.

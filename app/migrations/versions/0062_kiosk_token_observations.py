@@ -1,8 +1,10 @@
 """Per-device evidence for kiosk token enforcement (observe -> enforce).
 
-One row per (device_uuid, route, reason): reason ok|missing|mismatch,
-last_outcome telemetry|refused|allowed_observe|allowed_bridge, a hit counter
-and first/last seen. Rows exist only for already-known identities, so the
+One row per (device_uuid, route, reason, outcome): reason ok|missing|mismatch,
+outcome telemetry|refused|allowed_observe|allowed_bridge, a hit counter and
+first/last seen. Outcome is part of the key, so a refusal is never hidden by a
+later allow. Gated-route rows count every request; heartbeat telemetry rows
+are sampled (at most one write per key per minute). Rows exist only for already-known identities, so the
 table is bounded by fleet size x routes x 3.
 
 Also adds kiosk_identities.credential_revoked_at: set when an admin status
@@ -25,11 +27,11 @@ def upgrade():
         device_uuid TEXT NOT NULL,
         route TEXT NOT NULL,
         reason TEXT NOT NULL CHECK (reason IN ('ok','missing','mismatch')),
-        last_outcome TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK (outcome IN ('telemetry','refused','allowed_observe','allowed_bridge')),
         hits BIGINT NOT NULL DEFAULT 0,
         first_seen_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         last_seen_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY (device_uuid, route, reason))""")
+        PRIMARY KEY (device_uuid, route, reason, outcome))""")
     op.execute("ALTER TABLE kiosk_identities ADD COLUMN IF NOT EXISTS credential_revoked_at TIMESTAMPTZ NULL")
     op.execute("UPDATE kiosk_identities SET credential_revoked_at=CURRENT_TIMESTAMP "
                "WHERE credential_revoked_at IS NULL AND (status='DISABLED' OR (status='PENDING' AND station_id IS NOT NULL))")
