@@ -4210,7 +4210,7 @@ body[data-page="dashboard"] .op-card-fact>b{
 .kd-unknown{color:var(--muted);font-style:italic}
 .kd-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;overflow-wrap:anywhere;word-break:break-all}
 .kd-uuid{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.kd-copy{min-height:32px;margin-top:0}
+.btn.mini.kd-copy{min-height:32px;margin-top:0}
 .kd-copy.kd-copied{background:#e7f6ee;border-color:#b7e3cb;color:#0f6b3f}
 .kd-ssid{overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap}
 .kd-rssi{display:inline-flex;align-items:center;gap:6px}
@@ -4231,6 +4231,6 @@ body[data-page="dashboard"] .op-card-fact>b{
 @media(max-width:600px){
   .kd-grid{grid-template-columns:1fr}
   .kd-grid dt{border-bottom:0;padding-bottom:0}
-  .kd-copy{min-height:40px;min-width:88px}
+  .btn.mini.kd-copy{min-height:44px;min-width:88px}
 }
 .kd-note{color:var(--muted);font-size:12px}
