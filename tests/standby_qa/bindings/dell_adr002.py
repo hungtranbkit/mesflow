@@ -11,10 +11,15 @@ Mapping to the abstract contract (deviations are reported, not hidden):
   `Refused(<first reason>)` and are excluded from export_events().
 * `local_epoch` = local activation id (ADR-002 epoch comes from a Main grant
   and is 0 while ownership is UNVERIFIED).
-* ADR-002 has no DRAINING state (handback request stops all writes) and the
-  node leaves EMERGENCY only with a signed Main receipt, so drain() and
-  mark_handed_back() raise PendingIntegration (covered end-to-end instead).
-* `prior_unknown` has no field in the local event contract: ignored.
+* ADR-002 rev.2 (contracts v1.1, 49b7232): drain() -> node drain (ACTIVE ->
+  DRAINING, FROZEN when the last open session finishes); FROZEN maps to the
+  abstract CLOSED. mark_handed_back() drives the real request_handback() /
+  poll_handback() against the fake Main below, which answers PENDING or
+  APPROVED with a receipt signed by the QA DEV key. The fake reconcile echoes
+  the journal, so reconciliation itself is exercised against the REAL Main in
+  tests/integration/test_standby_e2e_qa_pg.py, not here.
+* `prior_unknown` is forwarded (contract v1.1 field). On a pre-v1.1 node it
+  is ignored, so L07 fails there.
 """
 from __future__ import annotations
 
@@ -88,10 +93,15 @@ def make_snapshot(version, generated_at, employees, operations, revoked=(), gran
 
 
 class _Main:
+    HANDBACK_ID = '00000000-0000-4000-8000-0000000000a7'
+
     def __init__(self):
         self.ready = False
         self.fetch = None
         self.calls = []
+        self.journal = None            # set by DellLocalStore (fake reconcile echoes it)
+        self.handback_state = 'PENDING'
+        self.handback = None
 
     def request(self, method, path, body=None, *, auth=True, timeout=None):
         self.calls.append((method, path))
@@ -101,6 +111,29 @@ class _Main:
             return 200, {'status': 'ready'}
         if path.startswith('/api/standby/v1/snapshot') and self.fetch:
             return 200, self.fetch(method, 'snapshot')
+        if path.startswith('/api/standby/v1/ledger'):
+            return 200, {'items': []}
+        if path.startswith('/api/standby/v1/reconcile'):
+            upto = int(path.split('upto=')[1]) if 'upto=' in path else None
+            c = self.journal.counts_upto(upto) if upto is not None else None
+            if c is None:
+                return 200, {'max_seq': 0, 'count': 0, 'missing_seqs': [], 'last_row_hash': self.journal.digest()}
+            return 200, {'max_seq': c['max_seq'], 'count': c['count'], 'missing_seqs': [], 'last_row_hash': c['row_hash']}
+        if path == '/api/standby/v1/handback' and method == 'POST':
+            if not body.get('frozen'):
+                return 409, {'error': 'NOT_FROZEN'}
+            self.handback = dict(body)
+            return 201, {'handback_id': self.HANDBACK_ID, 'state': 'PENDING'}
+        if path == f'/api/standby/v1/handback/{self.HANDBACK_ID}':
+            if self.handback_state != 'APPROVED':
+                return 200, {'handback_id': self.HANDBACK_ID, 'state': self.handback_state}
+            _, _, _, signing = _modules()
+            hb = self.handback
+            receipt = signing.sign_document(QA_SEED, KEY_ID, {
+                'schema': 'mesflow.standby_handback_receipt/1', 'handback_id': self.HANDBACK_ID, 'node_id': NODE,
+                'station_code': hb['station_code'], 'activation_id': hb['activation_id'], 'max_seq': hb['max_seq'],
+                'last_row_hash': hb['last_row_hash'], 'approved_by': 'qa-approver'})
+            return 200, {'handback_id': self.HANDBACK_ID, 'state': 'APPROVED', 'receipt': receipt}
         raise OSError('QA: no route ' + path)
 
 
@@ -116,6 +149,7 @@ class DellLocalStore:
         self._clock = clock
         self.main = _Main()
         self.svc = service.StandbyService(cfg, http=self.main, clock=self._now)
+        self.main.journal = self.svc.journal
         self.sqlite_path = str(cfg.db_path)
 
     def _now(self) -> float:
@@ -130,7 +164,7 @@ class DellLocalStore:
     # -- contract
     def state(self):
         mode = self.svc.mode(STATION)
-        return {'NORMAL': 'STANDBY', 'EMERGENCY': 'EMERGENCY'}.get(mode, mode)
+        return {'NORMAL': 'STANDBY', 'EMERGENCY': 'EMERGENCY', 'FROZEN': 'CLOSED'}.get(mode, mode)
 
     def load_snapshot(self, snap):
         r = self.svc.accept_snapshot(snap)
@@ -179,7 +213,10 @@ class DellLocalStore:
                 'status': 'LOCAL_CAPTURED', 'local_status': r['status'], 'session_key': r['session_key']}
 
     def start(self, employee_qr, operation_qr, prior_unknown=False):
-        return self._record({'event_type': 'START', 'employee_qr': employee_qr, 'operation_qr': operation_qr})
+        body = {'event_type': 'START', 'employee_qr': employee_qr, 'operation_qr': operation_qr}
+        if prior_unknown:
+            body['prior_unknown'] = True
+        return self._record(body)
 
     def finish(self, session_key, good, defect=0, rework=0):
         key = session_key if str(session_key).startswith(('LS:', 'MAIN:')) else 'LS:' + str(session_key)
@@ -187,11 +224,18 @@ class DellLocalStore:
                              'defect_qty': defect, 'rework_qty': rework})
 
     def drain(self, actor, role):
-        raise PendingIntegration('NOT_IN_CONTRACT: ADR-002 has no DRAINING; handback request stops writes '
-                                 '(covered by tests/integration/test_standby_e2e_qa_pg.py)')
+        pin = ACTIVATORS.get(actor, (role, 'wrong-pin'))[1]
+        r = self._call(self.svc.drain, station_code=STATION, username=actor, pin=pin, reason='QA drain for handback')
+        return {'state': self.state(), **r}
 
     def mark_handed_back(self, window_id, main_confirmation):
-        raise PendingIntegration('NOT_IN_CONTRACT: leaving EMERGENCY needs a Main-signed receipt (e2e test)')
+        """Main's answer is `main_confirmation`: PENDING -> refused, HANDED_BACK -> signed receipt."""
+        self.main.handback_state = 'APPROVED' if main_confirmation.get('status') == 'HANDED_BACK' else 'PENDING'
+        if self.svc.mode(STATION) != 'HANDBACK_REQUESTED':
+            self._call(self.svc.request_handback, STATION, 'qa-requester')
+        r = self._call(self.svc.poll_handback, STATION)
+        if r.get('state') != 'APPROVED':
+            raise Refused('HANDBACK_NOT_CONFIRMED', str(r))
 
     def window(self):
         act = self.svc.journal.open_activation(STATION)
