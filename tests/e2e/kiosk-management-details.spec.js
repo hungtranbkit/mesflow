@@ -107,8 +107,18 @@ for (const viewport of [{ name: 'desktop', width: 1366, height: 900 }, { name: '
       expect(errors).toEqual([]);
     });
 
-    test(`copy UUID without opening the timeline (${viewport.name})`, async ({ page, context, browserName }) => {
-      if (browserName === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    test(`copy UUID without opening the timeline (${viewport.name})`, async ({ page }) => {
+      // Record what is copied on either path: the async Clipboard API (secure
+      // context) or the textarea + execCommand fallback (plain-HTTP CI host).
+      await page.addInitScript(() => {
+        window.__kdCopied = [];
+        const select = HTMLTextAreaElement.prototype.select;
+        HTMLTextAreaElement.prototype.select = function () { window.__kdCopied.push(this.value); return select.call(this); };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          const write = navigator.clipboard.writeText.bind(navigator.clipboard);
+          navigator.clipboard.writeText = text => { window.__kdCopied.push(text); return write(text).catch(() => {}); };
+        }
+      });
       await boot(page);
       const fresh = card(page, KIOSKS[0]);
       await fresh.locator('.kd summary').click();
@@ -118,11 +128,8 @@ for (const viewport of [{ name: 'desktop', width: 1366, height: 900 }, { name: '
       expect(box.height).toBeGreaterThanOrEqual(viewport.name === 'iphone' ? 40 : 28);
       await button.click();
       await expect(button).toHaveText(/Đã sao chép|Không sao chép được/);
+      expect(await page.evaluate(() => window.__kdCopied)).toContain(KIOSKS[0].device_uuid);
       await expect(page.locator('#kmDetail')).toContainText('Chọn một kiosk');
-      if (browserName === 'chromium') {
-        const copied = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''));
-        if (copied) expect(copied).toBe(KIOSKS[0].device_uuid);
-      }
     });
   });
 }
