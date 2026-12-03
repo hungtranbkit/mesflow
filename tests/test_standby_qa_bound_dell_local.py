@@ -12,12 +12,9 @@ pytestmark = pytest.mark.unit
 
 CHILD = 'standby_qa.bindings.dell_adr002:child_factory'
 
-DEVIATIONS = {
-    'L07_unknown_prior_outcome_flag': (
-        'DEVIATION vs #81 §6.2: ADR-002 has no time-window/operator UNKNOWN_PRIOR_OUTCOME flag; it marks '
-        'MAIN_SESSION_STATE_UNKNOWN only when the snapshot shows an open Main session, and relies on Main '
-        'validation at import (see test_standby_e2e_qa_pg.py lost-ACK case)'),
-}
+# L07 (UNKNOWN_PRIOR_OUTCOME) and L06 (drain) were a strict-xfail deviation / partial
+# skip against 446b2c9; contracts v1.1 (49b7232) implement both, so they now run plainly.
+DEVIATIONS = {}
 
 
 @pytest.mark.parametrize('scenario', L.ALL, ids=lambda f: f.__name__)
