@@ -1,0 +1,33 @@
+{
+  "status": "bound-local+e2e",
+  "design": "PR #81 docs/business-continuity/09-main-first-local-standby.md",
+  "observed_implementation": "PR #83 agent/claude/local-standby-mvp-20261203 @ 269ce8b (ADR-002): migration 0064_local_standby, /api/standby/v1/* (15 routes, flag MESFLOW_STANDBY_ENABLED), node package standby/mesflow_standby",
+  "candidate_prefixes": [
+    "/api/standby/v1",
+    "/api/emergency/v1"
+  ],
+  "flag_env_candidates": [
+    "MESFLOW_STANDBY_ENABLED",
+    "STANDBY_ENABLED",
+    "EMERGENCY_IMPORT_ENABLED"
+  ],
+  "dev_thresholds_note": "warn 1h / block START 12h are DEV test defaults only, NOT production-approved",
+  "logical_operations": {
+    "snapshot_fetch": "GET signed/aged read-only snapshot (today: GET /api/kiosk/offline-snapshot)",
+    "register_claim": "register emergency window/claim for a station (idempotent, CLAIM_EXISTS)",
+    "import_events": "staging import batch <=25, idempotent by client_event_id + payload hash",
+    "manifest": "local_seq min/max/count -> missing_seq",
+    "reconcile": "read-only conflict report",
+    "apply": "approver != activator, idempotent request_id, no force",
+    "handback": "approver != activator, preconditions, releases claim"
+  },
+  "binding": {
+    "main_adapter_env": "STANDBY_QA_MAIN_ADAPTER",
+    "local_adapter_env": "STANDBY_QA_LOCAL_ADAPTER",
+    "local_child_spec_env": "STANDBY_QA_LOCAL_CHILD"
+  },
+  "bindings": {
+    "laptop": "tests/standby_qa/bindings/dell_adr002.py (unit, tests/test_standby_qa_bound_dell_local.py)",
+    "main_e2e": "tests/integration/test_standby_e2e_qa_pg.py (real node <-> mesflow-test-api-standby)"
+  }
+}
