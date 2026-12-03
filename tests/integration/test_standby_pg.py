@@ -24,7 +24,10 @@ pytestmark = pytest.mark.postgres
 STRICT_URL = os.environ.get('MESFLOW_STRICT_BASE_URL', 'http://mesflow-test-api-strict:8080').rstrip('/')
 STANDBY_URL = os.environ.get('MESFLOW_STANDBY_BASE_URL', 'http://mesflow-test-api-standby:8080').rstrip('/')
 API = f'{STANDBY_URL}/api/standby/v1'
-PUB = standby_signing.public_key(standby_signing.seed_from_hex(os.environ['MESFLOW_STANDBY_SIGNING_KEY']))
+# Same TEST-ONLY seed as compose.test.yml; read lazily-safe so collecting this
+# file (every CI stage collects all files) never fails when the env is absent.
+PUB = standby_signing.public_key(standby_signing.seed_from_hex(
+    os.environ.get('MESFLOW_STANDBY_SIGNING_KEY', '5e' * 32)))
 
 _spec = importlib.util.spec_from_file_location(
     'standby_ed25519', Path(__file__).resolve().parents[2] / 'standby' / 'mesflow_standby' / 'ed25519.py')

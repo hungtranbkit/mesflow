@@ -412,12 +412,14 @@ def test_migration_graph_has_one_head_and_0063_follows_0062():
     config = Config()
     config.set_main_option('script_location', str(ROOT / 'app/migrations'))
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ['0063_kiosk_device_details']
+    heads = script.get_heads()
+    assert len(heads) == 1, heads                          # exactly one head; later migrations (0064 standby) build on 0063
+    assert '0063_kiosk_device_details' in [r.revision for r in script.iterate_revisions(heads[0], 'base')]
     assert script.get_revision('0063_kiosk_device_details').down_revision == '0062_kiosk_token_observations'
     assert script.get_revision('0062_kiosk_token_observations').down_revision == '0061_kiosk_inactive_no_token'
     assert script.get_revision('0061_kiosk_inactive_no_token').down_revision == '0060_audit_login_failure_index'
     chain = [rev.revision for rev in script.walk_revisions('base', 'heads')]
-    assert len(chain) == len(set(chain)) and chain[0] == '0063_kiosk_device_details'
+    assert len(chain) == len(set(chain)) and chain[0] == heads[0]
 
 
 def test_migration_is_additive_bounded_and_stores_no_secret():
