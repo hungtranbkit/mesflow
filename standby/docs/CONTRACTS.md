@@ -62,6 +62,11 @@ This is a public repository. No hosts, IPs, Wi‑Fi names, device IDs or secrets
   - The node returns to NORMAL **only** when that receipt verifies.
 - `POST /api/standby/v1/admin/events/<id>/resolve {action: apply|discard, note ≥ 5}`: `apply` re-runs Main validation; if Main still refuses, the response is 409 and the event stays quarantined.
 
+## Node revoke
+`POST /api/standby/v1/admin/nodes/<node_id>/revoke {reason}` (admin, same-origin JSON) is for a lost, stolen or suspect laptop.
+- The token stops working (401), and all of the node's live grants are revoked in the same transaction.
+- To re-enrol: create a new node with a new token, issue new grants, and have each activator change their PIN.
+
 ## Feature flag and rollback
 - `MESFLOW_STANDBY_ENABLED=1` turns on `/api/standby/v1/*`. Any other value gives 404. Production default: unset.
 - **Rollback:**

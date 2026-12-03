@@ -17,7 +17,7 @@
   - Main: `MESFLOW_STANDBY_ENABLED`, `MESFLOW_STANDBY_SIGNING_KEY` (32-byte seed hex, a secret), `MESFLOW_STANDBY_KEY_ID`, `MESFLOW_STANDBY_SITE_ID`, `MESFLOW_STANDBY_SOFT_LIMIT_HOURS` / `HARD_LIMIT_HOURS`, `MESFLOW_STANDBY_REVOKED_KEY_IDS`.
   - `compose.test.yml` enables standby with a TEST-ONLY key on `mesflow-test-api`; the strict API stays OFF.
 - **Verified (DEV, synthetic; evidence in `standby/docs/TEST-MATRIX.md`):**
-  - node tests 47; Main unit 10 + 1 skip; PG 6; regression 24; installer in `ubuntu:24.04`; package byte-reproducible;
+  - node tests 47; Main unit 10 + 1 skip; PG 7 (incl. node revoke); independent QA #82 contract + harness 44 pass on this image; regression 24; installer in `ubuntu:24.04`; package byte-reproducible;
   - E2E drill 33/33: Main crash, DB hang, kill -9 (120/120 kept), disk full, dropped import ACK, partition quarantine, Main rollback with 125 PENDING kept, approved handback;
   - Playwright 12/12; 72 h capacity: 86,400 events, p50 1.3 ms, 88 MB.
 - **Next / blockers:**

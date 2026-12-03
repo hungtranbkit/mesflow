@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Node unit/durability/HTTP: `python3 -m pytest -c /dev/null standby/tests` | host + test image (via `tests/test_standby_main_unit.py`) | **47 passed** |
 | Main unit: `tests/test_standby_main_unit.py` (RFC 8032 ×3, `cryptography` cross-check, flag default, additive migration, node not in prod image, node imports no `mesflow`) | test image; crypto cross-check on host | **10 passed + 1 skipped** in the image (no `cryptography` wheel); **4/4** of the RFC and crypto subset on host |
-| Main PG: `tests/integration/test_standby_pg.py` | test image vs flag-ON API + default (OFF) API + strict API, one PG | **6 passed** |
+| Main PG: `tests/integration/test_standby_pg.py` | test image vs flag-ON API + default (OFF) API + strict API, one PG | **7 passed** (incl. node revoke → 401 + grants revoked) |
 | Independent QA #82 against this image: `test_standby_contract_pg.py` (default OFF / no 2xx / no writes, START replay = 1 session, snapshot token-gated on strict) + `test_standby_qa_harness.py` | same topology | **44 passed**, 20 bound scenarios SKIP `PENDING_INTEGRATION` (adapter is #82's to write) |
 | Regression, normal paths: `test_kiosk_offline_sync`, `test_offline_event_retry_lifecycle`, `test_offline_trusted_timestamp_phase7`, `test_offline_operation_identity` + standby PG | flag ON | **24 passed** |
 | E2E drill: `e2e/e2e_dev.py` (real node process vs real Main) | Dell | **33/33** |

@@ -81,6 +81,20 @@ class StandbyRepository:
         return fetch_one('SELECT node_id,name FROM standby_nodes WHERE token_sha256=%s AND revoked_at IS NULL',
                          (token_sha256(token),))
 
+    def revoke_node(self, node_id: str, actor: str, reason: str) -> dict:
+        """Lost/stolen/compromised laptop: its token stops working and every live
+        grant of the node is revoked in the same transaction (later imports FENCED)."""
+        with transaction() as conn, conn.cursor() as cur:
+            cur.execute('UPDATE standby_nodes SET revoked_at=CURRENT_TIMESTAMP WHERE node_id=%s AND revoked_at IS NULL RETURNING node_id',
+                        (node_id,))
+            if not cur.fetchone():
+                raise NotFoundError('standby node not found or already revoked')
+            cur.execute("""UPDATE standby_station_grants SET revoked_at=CURRENT_TIMESTAMP, revoked_by=%s, revoke_reason=%s
+                           WHERE node_id=%s AND revoked_at IS NULL RETURNING station_id, epoch""",
+                        (actor, ('NODE REVOKED: ' + str(reason or ''))[:300], node_id))
+            grants = cur.fetchall()
+        return {'node_id': node_id, 'revoked': True, 'grants_revoked': grants}
+
     def grant_station(self, node_id: str, station_id: int, actor: str, days: int = 30) -> dict:
         with transaction() as conn, conn.cursor() as cur:
             cur.execute('SELECT 1 FROM standby_nodes WHERE node_id=%s AND revoked_at IS NULL', (node_id,))

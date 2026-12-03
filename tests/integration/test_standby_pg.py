@@ -226,3 +226,13 @@ def test_partition_conflict_blocks_handback_until_resolved_then_signed_receipt(n
                       (node['id'],)).fetchone()['n'] == 0
     straggler = item(node, received=datetime.now(timezone.utc) - timedelta(hours=1))   # backdated clock
     assert send(node, straggler)[straggler['event_id']]['reason_code'] == 'FENCED'
+
+
+def test_revoked_node_loses_token_and_grants(node, db, sapi):
+    r = sapi.post(f"{API}/admin/nodes/{node['id']}/revoke", json={'reason': 'laptop stolen (drill)'}, timeout=10)
+    assert r.status_code == 200 and r.json()['grants_revoked'], r.text
+    assert node['http'].get(f'{API}/snapshot', timeout=10).status_code == 401
+    assert node['http'].post(f'{API}/import', json={'node_id': node['id'], 'events': []}, timeout=10).status_code == 401
+    assert db.execute('SELECT count(*) n FROM standby_station_grants WHERE node_id=%s AND revoked_at IS NULL',
+                      (node['id'],)).fetchone()['n'] == 0
+    assert sapi.post(f"{API}/admin/nodes/{node['id']}/revoke", json={}, timeout=10).status_code == 404

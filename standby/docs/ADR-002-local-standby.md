@@ -41,6 +41,11 @@
 - **Phải chấp nhận:**
   - Có thời gian chuyển chế độ bằng tay (phút).
   - Dữ liệu offline chỉ tươi bằng snapshot gần nhất. Lượng WIP tiêu thụ trong lúc emergency **không** được theo dõi tại chỗ, nên Main có thể từ chối khi import và sự kiện đó vào quarantine để người xử lý.
+- **Ranh giới tin cậy:**
+  - Token của node là quyền gửi công khẩn cấp cho các trạm được cấp grant; bảo vệ nó như mật khẩu (`0640`, chỉ service đọc).
+  - Main không kiểm được PIN, chỉ kiểm được người kích hoạt còn hợp lệ. Vì vậy một node bị chiếm có thể khai người kích hoạt bất kỳ trong số activator.
+  - Hash PBKDF2 của PIN nằm trên laptop, nên có thể bị dò offline: PIN ≥ 8 ký tự, đổi PIN khi mất laptop.
+  - Mất hoặc nghi ngờ laptop: `POST /api/standby/v1/admin/nodes/<id>/revoke`. Lệnh vô hiệu token và thu hồi mọi grant; import sau đó trả 401.
 - **Rủi ro còn lại:** xem `BACKLOG.md`. Đó là đĩa đơn chưa mã hóa, ESP chưa tích hợp, chưa có UI admin quarantine (mới có API), chưa có Windows, và chưa nghiệm thu trên laptop thật.
 
 ## Thay đổi so với ADR-001 (impact)

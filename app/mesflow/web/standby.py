@@ -100,6 +100,17 @@ def create_node():
     return jsonify(ok=True, node=out), 201
 
 
+@bp.post('/admin/nodes/<node_id>/revoke')
+@roles_required('admin')
+def revoke_node(node_id):
+    _guard()
+    body = request.get_json(silent=True) or {}
+    try:
+        return jsonify(ok=True, **StandbyRepository().revoke_node(node_id, _actor(), str(body.get('reason') or '')))
+    except NotFoundError as exc:
+        return _fail(exc)
+
+
 @bp.post('/admin/grants')
 @roles_required('admin')
 def grant():
