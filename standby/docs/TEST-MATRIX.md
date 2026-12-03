@@ -2,14 +2,16 @@
 
 - **Data:** synthetic only.
 - **Machine:** the Dell build/QA host, so latency figures are indicative for the laptop (SB-P0-09).
-- **Main:** the branch image (71.0.0.400 + `0064_local_standby`) on throwaway containers (`packaging/dev-main-stack.sh`), with a per-run signing seed. The flag is ON on one API; the second API on the same DB has it OFF.
+- **Main:** the branch image (71.0.0.400 + `0064_local_standby`) on throwaway containers (`packaging/dev-main-stack.sh`), with a per-run signing seed. The flag is ON on one API; the second API on the same DB keeps the production defaults: flag unset, token enforcement, no legacy autobind.
+- **CI** (`compose.test.yml`): the flag is ON only on `mesflow-test-api-standby`. `mesflow-test-api` and `-strict` keep the real default (404).
 
 ## Automated suites
 | Suite | Where | Result |
 | --- | --- | --- |
 | Node unit/durability/HTTP: `python3 -m pytest -c /dev/null standby/tests` | host + test image (via `tests/test_standby_main_unit.py`) | **47 passed** |
 | Main unit: `tests/test_standby_main_unit.py` (RFC 8032 ×3, `cryptography` cross-check, flag default, additive migration, node not in prod image, node imports no `mesflow`) | test image; crypto cross-check on host | **10 passed + 1 skipped** in the image (no `cryptography` wheel); **4/4** of the RFC and crypto subset on host |
-| Main PG: `tests/integration/test_standby_pg.py` | test image vs live API + PG | **6 passed** |
+| Main PG: `tests/integration/test_standby_pg.py` | test image vs flag-ON API + default (OFF) API + strict API, one PG | **6 passed** |
+| Independent QA #82 against this image: `test_standby_contract_pg.py` (default OFF / no 2xx / no writes, START replay = 1 session, snapshot token-gated on strict) + `test_standby_qa_harness.py` | same topology | **44 passed**, 20 bound scenarios SKIP `PENDING_INTEGRATION` (adapter is #82's to write) |
 | Regression, normal paths: `test_kiosk_offline_sync`, `test_offline_event_retry_lifecycle`, `test_offline_trusted_timestamp_phase7`, `test_offline_operation_identity` + standby PG | flag ON | **24 passed** |
 | E2E drill: `e2e/e2e_dev.py` (real node process vs real Main) | Dell | **33/33** |
 | Browser: `e2e/ui_kiosk.spec.js` (Chromium, desktop + 390 px) | Dell, Playwright image | **12/12** |

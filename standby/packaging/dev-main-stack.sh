@@ -25,15 +25,16 @@ DB=postgresql://mesflow_test:mesflow_test_password@$PGIP:5432/mesflow_test
 common=(--network bridge -e MESFLOW_ENV=test -e DATABASE_URL=$DB -e WORKSHOP_DATABASE_URL=$DB
   -e MESFLOW_SECRET_KEY="$(python3 -c 'import secrets;print(secrets.token_hex(24))')" -e WORKSHOP_COOKIE_SECURE=0
   -e MESFLOW_ADMIN_USERNAME=admin -e MESFLOW_ADMIN_PASSWORD="$PW" -e MESFLOW_TIMEZONE=Asia/Ho_Chi_Minh
-  -e MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe -e MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=1 -e MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1
   -e MESFLOW_INTERNAL_API_TOKEN=dev-internal-token -e MESFLOW_ENABLE_FORCE_DELETE_PO=1)
 docker run -d --name "$P-api" "${common[@]}" -e MESFLOW_DEPLOYMENT_ID="$P" -e MESFLOW_STANDBY_ENABLED=1 \
+  -e MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=1 -e MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1 -e MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe \
   -e MESFLOW_STANDBY_SIGNING_KEY="$KEY" -e MESFLOW_STANDBY_KEY_ID=dev-k1 -e MESFLOW_STANDBY_SITE_ID=SITE-DEV \
   -e MESFLOW_TEST_AUTO_LOGIN=1 -e MESFLOW_TEST_AUTO_LOGIN_USERNAME=admin "$IMG" >/dev/null
 API=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$P-api")
 for i in $(seq 1 60); do curl -fsS -m 3 "http://$API:8080/api/system/ready" >/dev/null 2>&1 && break; sleep 2; done
-# second API, same DB, production default (standby flag absent -> OFF)
-docker run -d --name "$P-strict" "${common[@]}" -e MESFLOW_DEPLOYMENT_ID="$P-strict" "$IMG" >/dev/null
+# second API, same DB, production defaults like compose.test.yml strict: standby flag
+# absent (OFF), legacy autobind OFF, tokenless kiosk routes OFF, token enforcement default (enforce)
+docker run -d --name "$P-strict" "${common[@]}" -e MESFLOW_DEPLOYMENT_ID="$P-strict" -e MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=0 "$IMG" >/dev/null
 STRICT=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$P-strict")
 for i in $(seq 1 60); do curl -fsS -m 3 "http://$STRICT:8080/api/system/ready" >/dev/null 2>&1 && break; sleep 2; done
 echo "PGIP=$PGIP"; echo "API=http://$API:8080"; echo "STRICT=http://$STRICT:8080"

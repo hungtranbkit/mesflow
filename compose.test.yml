@@ -62,14 +62,6 @@ services:
       # mechanism (proves it isn't rotted for a future rollback) without
       # requiring every test file to flip it on itself.
       MESFLOW_LEGACY_HEALTH_WRITER_ENABLED: "1"
-      # Local Standby (ADR-002) is OFF by default everywhere; ON only on this
-      # test API so tests/integration/test_standby_pg.py can drive it. The
-      # strict API below keeps the default (OFF -> 404). TEST-ONLY public key
-      # material: never reuse it outside this compose file.
-      MESFLOW_STANDBY_ENABLED: "1"
-      MESFLOW_STANDBY_SIGNING_KEY: 5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
-      MESFLOW_STANDBY_KEY_ID: test-k1
-      MESFLOW_STANDBY_SITE_ID: SITE-TEST
     volumes:
       - ./runtime/tutorials:/data/tutorials:ro
     depends_on:
@@ -122,6 +114,44 @@ services:
         max-size: "10m"
         max-file: "5"
 
+  # Local Standby (ADR-002) with the flag ON. Every other API keeps the real
+  # default (flag unset -> /api/standby/v1/* is 404), which the independent QA
+  # harness asserts on mesflow-test-api. Shares the DB; starts after migrations.
+  # TEST-ONLY key material: never reuse it outside this compose file.
+  mesflow-test-api-standby:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      MESFLOW_ENV: test
+      DATABASE_URL: postgresql://mesflow_test:mesflow_test_password@postgres-test:5432/mesflow_test
+      WORKSHOP_DATABASE_URL: postgresql://mesflow_test:mesflow_test_password@postgres-test:5432/mesflow_test
+      MESFLOW_SECRET_KEY: mesflow-test-secret-key
+      WORKSHOP_COOKIE_SECURE: "0"
+      MESFLOW_ADMIN_USERNAME: admin
+      MESFLOW_ADMIN_PASSWORD: Admin@123456
+      MESFLOW_TIMEZONE: Asia/Ho_Chi_Minh
+      MESFLOW_DEPLOYMENT_ID: docker-e2e-standby
+      MESFLOW_INTERNAL_API_TOKEN: ${MESFLOW_INTERNAL_API_TOKEN:-local-internal-readiness-token}
+      MESFLOW_STANDBY_ENABLED: "1"
+      MESFLOW_STANDBY_SIGNING_KEY: 5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+      MESFLOW_STANDBY_KEY_ID: test-k1
+      MESFLOW_STANDBY_SITE_ID: SITE-TEST
+    depends_on:
+      mesflow-test-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/system/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
   tests:
     build:
       context: .
@@ -139,6 +169,7 @@ services:
       WORKSHOP_DATABASE_URL: postgresql://mesflow_test:mesflow_test_password@postgres-test:5432/mesflow_test
       MESFLOW_BASE_URL: http://mesflow-test-api:8080
       MESFLOW_STRICT_BASE_URL: http://mesflow-test-api-strict:8080
+      MESFLOW_STANDBY_BASE_URL: http://mesflow-test-api-standby:8080
       MESFLOW_STANDBY_SIGNING_KEY: 5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
       MESFLOW_TEST_USERNAME: admin
       MESFLOW_TEST_PASSWORD: Admin@123456
@@ -149,6 +180,8 @@ services:
       mesflow-test-api:
         condition: service_healthy
       mesflow-test-api-strict:
+        condition: service_healthy
+      mesflow-test-api-standby:
         condition: service_healthy
     volumes:
       - ./test-results:/workspace/test-results

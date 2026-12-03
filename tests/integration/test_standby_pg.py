@@ -1,7 +1,8 @@
 """Local Standby (ADR-002) against real PostgreSQL and the real API.
 
-The test API runs with MESFLOW_STANDBY_ENABLED=1 and a TEST-ONLY signing key;
-the strict API keeps the production default (flag OFF -> 404).
+Only mesflow-test-api-standby runs with MESFLOW_STANDBY_ENABLED=1 (TEST-ONLY
+signing key); the default and strict APIs keep the production default (flag
+unset -> 404). All three share one database.
 """
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ from mesflow.domain import standby_signing
 
 pytestmark = pytest.mark.postgres
 STRICT_URL = os.environ.get('MESFLOW_STRICT_BASE_URL', 'http://mesflow-test-api-strict:8080').rstrip('/')
-API = f'{BASE_URL}/api/standby/v1'
+STANDBY_URL = os.environ.get('MESFLOW_STANDBY_BASE_URL', 'http://mesflow-test-api-standby:8080').rstrip('/')
+API = f'{STANDBY_URL}/api/standby/v1'
 PUB = standby_signing.public_key(standby_signing.seed_from_hex(os.environ['MESFLOW_STANDBY_SIGNING_KEY']))
 
 _spec = importlib.util.spec_from_file_location(
@@ -35,8 +37,18 @@ def _verify(doc: dict) -> bool:
     return node_ed25519.verify(PUB, standby_signing.canonical(body), base64.b64decode(doc['sig']), force_pure=True)
 
 
+@pytest.fixture(scope='module')
+def sapi():
+    s = requests.Session()
+    r = s.post(f'{STANDBY_URL}/api/auth/login', json={'username': os.environ.get('MESFLOW_TEST_USERNAME', 'admin'),
+                                                       'password': os.environ.get('MESFLOW_TEST_PASSWORD', 'Admin@123456')}, timeout=10)
+    assert r.status_code == 200, r.text
+    return s
+
+
 @pytest.fixture()
-def node(api, db, seeded_factory):
+def node(sapi, db, seeded_factory):
+    api = sapi
     g = seeded_factory
     node_id = 'qa-' + g['suffix'][-10:]
     r = api.post(f'{API}/admin/nodes', json={'node_id': node_id, 'name': 'QA laptop'}, timeout=10)
@@ -94,9 +106,12 @@ def sessions(db, employee_id):
     return db.execute('SELECT id,status,good_qty FROM work_sessions WHERE employee_id=%s ORDER BY id', (employee_id,)).fetchall()
 
 
-def test_flag_off_by_default_and_node_auth_required(node):
-    assert requests.get(f'{STRICT_URL}/api/standby/v1/snapshot', timeout=10).status_code == 404
-    assert requests.post(f'{STRICT_URL}/api/standby/v1/import', json={}, timeout=10).status_code == 404
+def test_flag_off_by_default_and_node_auth_required(node, api):
+    for base in (BASE_URL, STRICT_URL):                      # flag unset -> nothing exposed, even to an admin
+        assert requests.get(f'{base}/api/standby/v1/snapshot', headers={'Authorization': 'Bearer ' + node['token']},
+                            timeout=10).status_code == 404
+        assert requests.post(f'{base}/api/standby/v1/import', json={}, timeout=10).status_code == 404
+    assert api.get(f'{BASE_URL}/api/standby/v1/admin/quarantine', timeout=10).status_code == 404
     assert requests.get(f'{API}/snapshot', timeout=10).status_code == 401
     assert requests.get(f'{API}/snapshot', headers={'Authorization': 'Bearer nope'}, timeout=10).status_code == 401
 
@@ -143,7 +158,8 @@ def test_confirmed_events_apply_once_lost_ack_and_conflicts(node, db):
     assert rec['missing_seqs'] == [] and rec['count'] == 2 and rec['by_state'] == {'APPLIED': 2}
 
 
-def test_unverified_provisional_and_fenced_are_quarantined_not_applied(node, db, api):
+def test_unverified_provisional_and_fenced_are_quarantined_not_applied(node, db, sapi):
+    api = sapi
     prov = item(node, status='PROVISIONAL', reasons=['SNAPSHOT_STALE'])
     unv = item(node, ownership='UNVERIFIED', epoch=0)
     rej = item(node, status='REJECTED', reasons=['QC_HOLD'])
@@ -177,10 +193,11 @@ def test_finish_before_start_waits_then_applies(node, db):
     assert sessions(db, node['employee_id'])[0]['good_qty'] == 2
 
 
-def test_partition_conflict_blocks_handback_until_resolved_then_signed_receipt(node, db, api):
+def test_partition_conflict_blocks_handback_until_resolved_then_signed_receipt(node, db, sapi):
+    api = sapi
     # During the "outage" Main was actually alive and the same person started the
     # same operation ONLINE: the standby START must not create a second session.
-    online = api.post(f'{BASE_URL}/api/work-sessions/start', json={
+    online = api.post(f'{STANDBY_URL}/api/work-sessions/start', json={
         'request_id': str(uuid.uuid4()), 'employee_id': node['employee_id'], 'operation_id': node['operation_id'],
         'station_id': node['station_id']}, timeout=30)
     assert online.status_code in (200, 201), online.text
