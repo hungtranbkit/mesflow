@@ -39,8 +39,8 @@ def kiosk(db):
 
 def _obs(db, device):
     with db.cursor() as cur:
-        cur.execute("SELECT route,reason,last_outcome,hits FROM kiosk_token_observations WHERE device_uuid=%s ORDER BY route,reason", (device,))
-        return {(r['route'], r['reason']): (r['last_outcome'], r['hits']) for r in cur.fetchall()}
+        cur.execute("SELECT route,reason,outcome,hits FROM kiosk_token_observations WHERE device_uuid=%s ORDER BY route,reason,outcome", (device,))
+        return {(r['route'], r['reason'], r['outcome']): r['hits'] for r in cur.fetchall()}
 
 
 def _snapshot(base, kiosk, token=None):
@@ -56,18 +56,18 @@ def test_enforced_refusals_are_counted_per_device_route_and_reason(db, kiosk):
     assert _snapshot(STRICT_URL, kiosk, secrets.token_urlsafe(32)).status_code == 403
     assert _snapshot(STRICT_URL, kiosk, kiosk['token']).status_code == 200
     obs = _obs(db, kiosk['uuid'])
-    assert obs[('/api/kiosk/offline-snapshot', 'missing')] == ('refused', 2)
-    assert obs[('/api/kiosk/offline-snapshot', 'mismatch')] == ('refused', 1)
-    assert ('/api/kiosk/offline-snapshot', 'ok') not in obs              # successful data calls are not written
+    assert obs[('/api/kiosk/offline-snapshot', 'missing', 'refused')] == 2
+    assert obs[('/api/kiosk/offline-snapshot', 'mismatch', 'refused')] == 1
+    assert not [k for k in obs if k[1] == 'ok']                           # successful data calls are not written
 
 
 def test_bridge_allows_only_tokenless_and_records_it(db, kiosk):
     # The compat API runs with MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1.
-    assert _snapshot(BASE_URL, kiosk).status_code == 200
     assert _snapshot(BASE_URL, kiosk, secrets.token_urlsafe(32)).status_code == 403
+    assert _snapshot(BASE_URL, kiosk).status_code == 200
     obs = _obs(db, kiosk['uuid'])
-    assert obs[('/api/kiosk/offline-snapshot', 'missing')] == ('allowed_bridge', 1)
-    assert obs[('/api/kiosk/offline-snapshot', 'mismatch')] == ('refused', 1)
+    assert obs[('/api/kiosk/offline-snapshot', 'missing', 'allowed_bridge')] == 1
+    assert obs[('/api/kiosk/offline-snapshot', 'mismatch', 'refused')] == 1   # a later allow never hides it
 
 
 def test_heartbeat_reports_token_state_without_refusing(db, kiosk):
@@ -79,9 +79,13 @@ def test_heartbeat_reports_token_state_without_refusing(db, kiosk):
     assert hb(kiosk['token']).status_code == 200
     assert hb(kiosk['token']).status_code == 200
     obs = _obs(db, kiosk['uuid'])
-    assert obs[('/api/station/heartbeat', 'missing')] == ('telemetry', 1)
-    assert obs[('/api/station/heartbeat', 'mismatch')] == ('telemetry', 1)
-    assert obs[('/api/station/heartbeat', 'ok')] == ('telemetry', 2)
+    assert obs[('/api/station/heartbeat', 'missing', 'telemetry')] == 1
+    assert obs[('/api/station/heartbeat', 'mismatch', 'telemetry')] == 1
+    assert obs[('/api/station/heartbeat', 'ok', 'telemetry')] == 1          # sampled: at most one write per minute
+    with db.cursor() as cur:
+        cur.execute("UPDATE kiosk_token_observations SET last_seen_at=last_seen_at-interval '2 minutes' WHERE device_uuid=%s", (kiosk['uuid'],))
+    assert hb(kiosk['token']).status_code == 200
+    assert _obs(db, kiosk['uuid'])[('/api/station/heartbeat', 'ok', 'telemetry')] == 2
     with db.cursor() as cur:
         cur.execute("SELECT * FROM kiosk_token_observations WHERE device_uuid=%s", (kiosk['uuid'],))
         for row in cur.fetchall():
