@@ -15,6 +15,7 @@ import json
 import logging
 import signal
 import sys
+import threading
 from pathlib import Path
 
 from . import config
@@ -39,7 +40,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == 'serve':
         from .server import serve
         httpd = serve(svc)
-        signal.signal(signal.SIGTERM, lambda *_: (httpd.shutdown()))
+        # shutdown() blocks until serve_forever() returns, so it must run on another
+        # thread: called from the signal handler (main thread) it would deadlock.
+        signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=httpd.shutdown, daemon=True).start())
         logging.getLogger('mesflow_standby').info('listening on http://%s:%s (node %s)', cfg.bind_host, cfg.port, cfg.node_id)
         try:
             httpd.serve_forever()

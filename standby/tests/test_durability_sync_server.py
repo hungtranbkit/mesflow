@@ -217,3 +217,23 @@ def test_http_static_and_traversal(http_server):
             assert exc.code == 404
     with urllib.request.urlopen(http_server + '/standby/v1/health') as r:
         assert json.loads(r.read())['ok'] is True
+
+
+def test_sigterm_stops_serve_cleanly(tmp_path):
+    """systemd stop sends SIGTERM: the service must exit promptly (no shutdown deadlock)."""
+    import signal
+    import socket
+    import time
+    s = socket.socket(); s.bind(('127.0.0.1', 0)); port = s.getsockname()[1]; s.close()
+    cfg = tmp_path / 'c.json'
+    cfg.write_text(json.dumps({'data_dir': str(tmp_path / 'd'), 'port': port, 'min_free_mb': 0}))
+    proc = subprocess.Popen([sys.executable, '-m', 'mesflow_standby', 'serve'], cwd=str(ROOT),
+                            env={**os.environ, 'PYTHONPATH': str(ROOT), 'MESFLOW_STANDBY_CONFIG': str(cfg)},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(100):
+        try:
+            urllib.request.urlopen(f'http://127.0.0.1:{port}/standby/v1/health', timeout=1); break
+        except OSError:
+            time.sleep(0.1)
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(timeout=10) == 0
