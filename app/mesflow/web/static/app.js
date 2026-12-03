@@ -2335,11 +2335,13 @@ async function renderKioskManagement(){
     // when a numeric query has no exact machine-number match.
     let rows=exact.length?exact:kiosks.filter(x=>JSON.stringify(x).toLowerCase().includes(q));
     if(f==='online')rows=rows.filter(x=>x.online);else if(f==='offline')rows=rows.filter(x=>!x.online);else if(f==='error')rows=rows.filter(x=>Number(x.open_error_count||0)>0||x.last_error);else if(f)rows=rows.filter(x=>x.status===f);
-    document.getElementById('kmList').innerHTML=rows.length?`<div class="kiosk-grid">${rows.map(x=>`<article class="kiosk-card ${x.online?'online':'offline'} ${x.open_error_count||x.offline_conflict_count?'has-error':''}" data-device="${esc(x.device_uuid)}"><div class="kiosk-card-head"><div><b class="kiosk-device-label">${esc(kioskDisplayLabel(x))}</b></div><span class="badge ${x.online?'ok':'muted'}">${x.online?'Online':'Offline'}</span>${x.generation_stale?'<span class="badge warn" title="Chưa đối chiếu (DR reconciliation) với generation hiện tại của server">Đang đối chiếu DR</span>':''}</div><div class="kiosk-meta"><span>Trạm: <b>${esc(x.station_code||'Chưa gán')}</b></span><span>UI: ${esc(x.ui_state||'UNKNOWN')}</span><span>Firmware: ${esc(x.firmware_version||'—')}</span><span>IP: ${esc(x.last_ip||'—')}</span><span>Wi-Fi: ${x.wifi_rssi??'—'} dBm</span><span>Chờ đồng bộ: ${x.queue_size||0}</span><span>Đã đồng bộ offline: ${x.offline_synced_count||0}</span><span>Xung đột offline: ${x.offline_conflict_count||0}</span><span>Trùng lặp (replay): ${x.duplicate_replay_count||0}</span><span>Sequence gần nhất: ${x.last_sequence_received||0}</span><span>Replay sau DR: ${x.reconcile_replay_count||0}</span><span>Lần đồng bộ cuối: ${x.last_offline_sync_at?fmt(x.last_offline_sync_at):'—'}</span></div>${kioskIdentityDetails(x)}${x.last_error?`<div class="kiosk-last-error">${esc(x.last_error)}</div>`:''}<footer><small>Heartbeat ${x.last_heartbeat_at?fmt(x.last_heartbeat_at):'chưa có'}</small><b>${x.open_error_count||0} lỗi mở</b>${x.status==='PENDING'&&x.enrollment_code?`<button class="btn mini primary" type="button" data-enroll="${Number(x.id)}" data-code="${esc(x.enrollment_code)}" data-requested="${esc(x.enroll_station_code||'')}" data-device="${esc(x.device_uuid)}">${x.enrollment_window_open?'Đã duyệt · chờ kiosk nhận':'Duyệt đăng ký'} · ${esc(x.enrollment_code)}</button>`:''}${x.status==='PENDING'?`<button class="btn mini primary" type="button" data-usb-provision="${Number(x.id)}" data-device="${esc(x.device_uuid)}">Nạp tự động qua USB</button>`:''}<button class="btn mini" type="button" data-rename-kiosk="${Number(x.id)}">Đổi tên</button><button class="btn mini" type="button" data-issue-token="${Number(x.id)}" data-station="${x.station_id||''}" data-device="${esc(x.device_uuid)}">Cấp token</button></footer></article>`).join('')}</div>`:'<div class="empty">Không có kiosk phù hợp.</div>';
+    document.getElementById('kmList').innerHTML=rows.length?`<div class="kiosk-grid">${rows.map(x=>`<article class="kiosk-card ${x.online?'online':'offline'} ${x.open_error_count||x.offline_conflict_count?'has-error':''}" data-device="${esc(x.device_uuid)}"><div class="kiosk-card-head"><div><b class="kiosk-device-label">${esc(kioskDisplayLabel(x))}</b></div><span class="badge ${x.online?'ok':'muted'}">${x.online?'Online':'Offline'}</span>${x.generation_stale?'<span class="badge warn" title="Chưa đối chiếu (DR reconciliation) với generation hiện tại của server">Đang đối chiếu DR</span>':''}</div><div class="kiosk-meta"><span>Trạm: <b>${esc(x.station_code||'Chưa gán')}</b></span><span>UI: ${esc(x.ui_state||'UNKNOWN')}</span><span>Firmware: ${esc(x.firmware_version||'—')}</span><span>IP: ${esc(x.last_ip||'—')}</span><span>Wi-Fi: ${x.wifi_rssi??'—'} dBm</span><span>Chờ đồng bộ: ${x.queue_size||0}</span><span>Đã đồng bộ offline: ${x.offline_synced_count||0}</span><span>Xung đột offline: ${x.offline_conflict_count||0}</span><span>Trùng lặp (replay): ${x.duplicate_replay_count||0}</span><span>Sequence gần nhất: ${x.last_sequence_received||0}</span><span>Replay sau DR: ${x.reconcile_replay_count||0}</span><span>Lần đồng bộ cuối: ${x.last_offline_sync_at?fmt(x.last_offline_sync_at):'—'}</span></div>${kioskIdentityDetails(x)}${x.last_error?`<div class="kiosk-last-error">${esc(x.last_error)}</div>`:''}<footer><small>Heartbeat ${x.last_heartbeat_at?fmt(x.last_heartbeat_at):'chưa có'}</small><b>${x.open_error_count||0} lỗi mở</b>${x.status==='PENDING'&&x.enrollment_code?`<button class="btn mini primary" type="button" data-enroll="${Number(x.id)}" data-code="${esc(x.enrollment_code)}" data-requested="${esc(x.enroll_station_code||'')}" data-device="${esc(x.device_uuid)}">${x.enrollment_window_open?'Đã duyệt · chờ kiosk nhận':'Duyệt đăng ký'} · ${esc(x.enrollment_code)}</button>`:''}${x.status==='PENDING'?`<button class="btn mini primary" type="button" data-usb-provision="${Number(x.id)}" data-device="${esc(x.device_uuid)}">Nạp tự động qua USB</button>`:''}${x.status==='ACTIVE'&&!/^WEB-/i.test(x.device_uuid||'')?`<button class="btn mini danger" type="button" data-reenroll="${Number(x.id)}" data-device="${esc(x.device_uuid)}">Thu hồi &amp; đăng ký lại</button><button class="btn mini" type="button" data-lock-kiosk="${Number(x.id)}" data-device="${esc(x.device_uuid)}">Khóa</button>`:''}<button class="btn mini" type="button" data-rename-kiosk="${Number(x.id)}">Đổi tên</button>${/^WEB-/i.test(x.device_uuid||'')?`<button class="btn mini" type="button" data-issue-token="${Number(x.id)}" data-station="${x.station_id||''}" data-device="${esc(x.device_uuid)}">Cấp token</button>`:''}</footer></article>`).join('')}</div>`:'<div class="empty">Không có kiosk phù hợp.</div>';
     document.querySelectorAll('.kiosk-card').forEach(el=>el.onclick=()=>show(el.dataset.device));
     document.querySelectorAll('.kiosk-identity-details').forEach(el=>el.onclick=e=>e.stopPropagation());
     // stopPropagation: the whole card is a click target for the timeline.
     document.querySelectorAll('[data-issue-token]').forEach(b=>b.onclick=e=>{e.stopPropagation();issueKioskToken(b.dataset)});
+    document.querySelectorAll('[data-reenroll]').forEach(b=>b.onclick=e=>{e.stopPropagation();reenrollKiosk(b.dataset)});
+    document.querySelectorAll('[data-lock-kiosk]').forEach(b=>b.onclick=e=>{e.stopPropagation();lockKiosk(b.dataset)});
     document.querySelectorAll('[data-enroll]').forEach(b=>b.onclick=e=>{e.stopPropagation();approveKioskEnrollment(b.dataset)});
     document.querySelectorAll('[data-rename-kiosk]').forEach(b=>b.onclick=e=>{e.stopPropagation();renameKiosk(b.dataset.renameKiosk)});
     document.querySelectorAll('[data-usb-provision]').forEach(b=>b.onclick=e=>{e.stopPropagation();usbProvisionKiosk(b.dataset.usbProvision,b.dataset.device)});
@@ -2435,6 +2437,43 @@ async function renderKioskManagement(){
     };
   };
 
+  // Hardware (ESP) kiosk whose token must be revoked (lost/leaked): move it to
+  // PENDING through the audited status route. The old token stops working at
+  // once (verify_token* requires ACTIVE); the device then shows its 6-char code
+  // and the admin approves it with "Duyệt đăng ký", which issues a NEW token
+  // only the device can claim. There is deliberately no PENDING -> ACTIVE
+  // button: set_status keeps the old token_hash, so that would revive it.
+  const reenrollKiosk=async({reenroll:identityId,device})=>{
+    const kiosk=(data.kiosks||[]).find(x=>Number(x.id)===Number(identityId))||{device_uuid:device},label=kioskDisplayLabel(kiosk);
+    const modal=MFUI.openModal({id:'kioskReenroll',title:`Thu hồi token & đăng ký lại ${label}`,size:'MD',
+      content:`<p class="modal-note">Token hiện tại của máy này sẽ <b>mất hiệu lực ngay</b>. Máy chuyển sang <b>Chờ duyệt</b>, tự gửi yêu cầu đăng ký và hiện <b>mã 6 ký tự</b> trên màn hình. Khi mã trên máy trùng với mã ở thẻ kiosk, bấm <b>Duyệt đăng ký</b> để máy tự nhận token mới.</p>
+        ${kioskIdentityDetails(kiosk)}`,
+      footer:'<button class="btn" id="krCancel" type="button">Hủy</button><button class="btn danger" id="krSubmit" type="button">Thu hồi &amp; chuyển Chờ duyệt</button>'});
+    modal.root.querySelector('#krCancel').onclick=()=>modal.close();
+    modal.root.querySelector('#krSubmit').onclick=async()=>{
+      try{
+        await api(`/api/kiosk-management/${Number(identityId)}/status`,{method:'POST',body:JSON.stringify({status:'PENDING'})});
+        modal.close();toast(`Đã thu hồi token ${label}; chờ máy hiện mã để duyệt`);load();
+      }catch(err){alert(`Không thu hồi được: ${err.message}`)}
+    };
+  };
+  // Lock a hardware kiosk (lost/stolen/suspect): DISABLED rejects every token
+  // check and every execution call at once. The UI offers no transition back
+  // to ACTIVE (set_status keeps the old token_hash, finding B8); bringing a
+  // locked kiosk back is an explicit admin/backend decision.
+  const lockKiosk=async({lockKiosk:identityId,device})=>{
+    const kiosk=(data.kiosks||[]).find(x=>Number(x.id)===Number(identityId))||{device_uuid:device},label=kioskDisplayLabel(kiosk);
+    const modal=MFUI.openModal({id:'kioskLock',title:`Khóa ${label}`,size:'MD',
+      content:`<p class="modal-note">Máy này sẽ bị <b>từ chối mọi thao tác</b> ngay lập tức cho tới khi quản trị viên xử lý lại.</p>${kioskIdentityDetails(kiosk)}`,
+      footer:'<button class="btn" id="klCancel" type="button">Hủy</button><button class="btn danger" id="klSubmit" type="button">Khóa máy</button>'});
+    modal.root.querySelector('#klCancel').onclick=()=>modal.close();
+    modal.root.querySelector('#klSubmit').onclick=async()=>{
+      try{
+        await api(`/api/kiosk-management/${Number(identityId)}/status`,{method:'POST',body:JSON.stringify({status:'DISABLED'})});
+        modal.close();toast(`Đã khóa ${label}`);load();
+      }catch(err){alert(`Không khóa được: ${err.message}`)}
+    };
+  };
   // A kiosk writes to the real production record, so it authenticates as a
   // device. This is the only way to mint that credential: the API existed
   // (POST /api/kiosk-identities/<id>/approve) but nothing called it, so a
