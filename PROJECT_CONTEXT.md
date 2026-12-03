@@ -1,6 +1,22 @@
 # MESFlow project snapshot — 2026-12-02
 
 
+## Current handoff — Login hardening (2026-12-03 trust-boundary audit)
+- Branch `agent/claude/login-hardening` (PR #70) off main `9801f94`.
+- **Post-login redirect:** `/login?next=` used to reach `location.href` unchecked. That was an open redirect, and with `javascript:` it ran script in the origin. `web/app.py` `safe_next_url()` now allows same-origin paths only, and `static/login.js` `safeNext()` repeats the check.
+- **Failed-login throttle on `/api/auth/login`** (`MESFLOW_LOGIN_MAX_FAILURES`, default 10, `MESFLOW_LOGIN_FAILURE_WINDOW_MINUTES`, default 15, 0 disables). It is checked BEFORE the password and counts the `LOGIN_FAILED` audit rows.
+  - **Lockout-DoS resistant (OWASP device cookies):** a successful login sets the signed `mf_login_device` cookie (itsdangerous, salt `mesflow-login-device-v1`, HttpOnly, SameSite=Lax, Path=/api/auth/login, `MESFLOW_LOGIN_DEVICE_COOKIE_DAYS`, default 180).
+  - **Buckets:** failures are counted per cookie nonce (`details_json.device`), plus ONE bucket for unknown clients (`device=''`). A guesser throttles only unknown clients; the user's known browsers keep working.
+  - **Cookies that don't count:** tampered cookies, cookies signed with another key, and cookies issued to another user are all treated as unknown clients.
+  - **Kiosk-mode logins** (shared walk-up terminals) never get the device cookie and stay unknown clients.
+  - **Bounded audit growth:** `LOGIN_THROTTLED` is written at most once per minute per bucket (`recently_throttled`).
+- **Migration `0060_audit_login_failure_index`:** a partial index on `LOGIN_FAILED` rows, built CONCURRENTLY, with a downgrade.
+- **Tests:** `tests/test_login_hardening_unit.py` and `tests/integration/test_login_hardening_pg.py` (37 pass on an isolated stack; unit/static/behavior 1540 passed, 58 skipped).
+- **Residual:**
+  - A new or unknown device can be throttled for the window while an attack is going on.
+  - There is no per-IP limit (`X-Forwarded-For` is spoofable behind the tunnel).
+  - There is no CSP header (P2).
+
 ## Current handoff — Legacy ESP routes require the kiosk's own token (2026-12-03 trust-boundary audit)
 - Branch `agent/claude/kiosk-trust-audit` off main `9801f94`.
 - **Defect:** `/api/kiosk/offline-snapshot`, `/api/station/events/sync`, `/api/kiosk/offline-sync`, `/api/kiosk/reconcile` and `/api/session/group/start|finish` identified the device by its public `device_uuid` alone, through `_legacy_kiosk_identity`. Anyone who knew a uuid could read the active roster with badge QR values and post START/FINISH as that kiosk.
