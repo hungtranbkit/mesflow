@@ -16,6 +16,20 @@
   - There is no per-IP limit (`X-Forwarded-For` is spoofable behind the tunnel).
   - There is no CSP header (P2).
 
+## Current handoff — Legacy ESP routes require the kiosk's own token (2026-12-03 trust-boundary audit)
+- Branch `agent/claude/kiosk-trust-audit` off main `9801f94`.
+- **Defect:** `/api/kiosk/offline-snapshot`, `/api/station/events/sync`, `/api/kiosk/offline-sync`, `/api/kiosk/reconcile` and `/api/session/group/start|finish` identified the device by its public `device_uuid` alone, through `_legacy_kiosk_identity`. Anyone who knew a uuid could read the active roster with badge QR values and post START/FINISH as that kiosk.
+- **Fix:** `web/execution.py` `_require_device_token()` requires THIS identity's current `X-Kiosk-Token` (hmac compare against its `token_hash`). Otherwise it returns 403 `KIOSK_TOKEN_REQUIRED`.
+  - **Bridge:** `MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK` (default 0) admits tokenless requests only, with a warning on every use. The compatibility test API (`mesflow-test-api`) sets it to 1; the strict API keeps the production default.
+  - **Firmware:** ESP firmware already sends the token on every request.
+  - **Unchanged:** the telemetry heartbeat and kiosk_v2 bootstrap/heartbeat stay identity-only by design.
+- **Tests:** `tests/integration/test_kiosk_device_token_strict_pg.py` (strict API).
+- **Local isolated stack:**
+  - kiosk, offline and legacy-route files: 377 passed;
+  - strict file: 5 passed; against the tokenless API, 4 of 5 fail (mutation check);
+  - unit/static/behavior: 1522 passed, 58 skipped.
+- **Deploy note:** production needs firmware that sends `X-Kiosk-Token`. Set the bridge only for tokenless hardware.
+
 ## Current handoff — DEV snapshot sanitizer + preflight (mesflow#64, PR #65 merged)
 - **2026-12-03 — #66 merged** as `824ac3bdb593fe9b4acc28423c73f90928ddb4f0` (squash; tree identical to the reviewed `3b2011f`).
   - **CI gap closed:** branch `agent/claude/dev-snapshot-docs-scan-64` makes `Dockerfile.test` copy `docs/` and the root `*.md`. Before this, the Markdown scan and runbook test passed vacuously in CI.
