@@ -94,7 +94,7 @@ def _bound(loader):
         if dell_adr002.available():
             pytest.skip('BOUND ELSEWHERE: ADR-002 implementation is exercised by test_standby_qa_bound_dell_local.py '
                         '(laptop L01..L10) and test_standby_e2e_qa_pg.py (real node <-> Main); the abstract #81 Main '
-                        'API (staging/apply) differs from ADR-002, see docs/business-continuity/qa/standby-emergency-qa.md §10')
+                        'API (staging/apply) differs from ADR-002, see docs/business-continuity/qa/standby-emergency-qa.md §9.4')
         pytest.skip(str(exc))
 
 
