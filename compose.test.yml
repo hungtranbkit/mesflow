@@ -175,8 +175,11 @@ services:
       dockerfile: Dockerfile.playwright
     environment:
       MESFLOW_BASE_URL: http://mesflow-test-edge:8080
+      MESFLOW_STRICT_BASE_URL: http://mesflow-test-api-strict:8080
     depends_on:
       mesflow-test-edge:
+        condition: service_healthy
+      mesflow-test-api-strict:
         condition: service_healthy
     volumes:
       - ./test-results:/workspace/test-results

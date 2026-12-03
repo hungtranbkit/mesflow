@@ -3,6 +3,18 @@
 
 
 
+## Current handoff — Integration `integration/kiosk-trust-20261203` (2026-12-03, re-qualified)
+- **Combines:**
+  - `main` with #69 merged (`c8bb55f`);
+  - #70 @ `32a066c`;
+  - #74 @ `9be3a41`;
+  - #76 @ `7bc44b9` (observe→enforce + `credential_revoked_at`, migration `0062`);
+  - #72 @ `cb06e03`.
+  The only conflicts were in `PROJECT_CONTEXT.md` and in `config.py` / `web/execution.py`, which were taken from #76 (identical; #72 does not touch them).
+- **Integration-only content:** the live Playwright spec `tests/e2e/kiosk-revoke-reenroll-live.spec.js` and the strict-API access for the `compose.test.yml` playwright service. Also the manifest `docs/operations/RELEASE_KIOSK_TRUST_20261203.md`, which has the hard rules: deploy in `observe`, keep the bridge off, an Origin/Host smoke check, and rollback to `0059`. And two read-only SQL files, `scripts/preflight/kiosk_trust_20261203.sql` (pre-deploy) and `scripts/preflight/kiosk_token_enforce_gate.sql` (post-soak gate for enforce).
+- **Merge order:** #69 ✅ → #70 → #74 → #76 → #72 → #75 → #73 (renumbered to `0063`).
+- **Production:** nothing deployed. A deploy needs explicit owner approval after the preflight go/no-go.
+
 ## Current handoff — Kiosk token observe→enforce rollout (2026-12-03)
 - Branch `agent/claude/kiosk-token-observe`, stacked on #74 (`agent/claude/kiosk-revoke-durable`); migration `0062` follows `0061`.
 - **Why:** ESP firmware treats a 403 on START/FINISH as a final business rejection and DROPS the transaction (review of #69). Enforcing #69's own-token gate on a kiosk with a missing or mismatched token would silently lose work.
