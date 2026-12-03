@@ -1,13 +1,51 @@
-# MESFlow project snapshot — 2026-12-02
+# MESFlow project snapshot — 2026-12-03
 
 
 
+
+## Current handoff — Kiosk trust release 71.0.0.399 (2026-12-03): merged + built, NOT deployed
+- **Merged to `main` in manifest order**, each at its exact reviewed head with green CI:
+  - #69 `c8bb55f`, legacy ESP routes need the kiosk's own token;
+  - #70 `91aa394`, login hardening, migration `0060`;
+  - #74 `d23ac8e`, durable revoke (B8) + CSRF on kiosk credential admin routes, migration `0061`;
+  - #76 `a839695`, observe→enforce + `credential_revoked_at`, migration `0062`;
+  - #72 `ac2426d`, re-enrollment UI;
+  - #75 `f8e8884`, live Playwright spec, manifest, read-only preflights, version bump.
+- **Release:** built once from `f8e8884` with `scripts/build-release.sh`.
+  - Version `71.0.0.399`, image digest `sha256:2b8cc2af06ab3763fb4dc8b9eac5b02d181f1ef8b65b7fcbce985d79f871e26d`, schema `0062_kiosk_token_observations`.
+  - Artifacts are in `artifacts/releases/71.0.0.399/`; the zip and bundle checksums verified OK.
+  - `.398` is the live version and the rollback target. Never rebuild it from this source.
+- **Verification actually run:**
+  - integration tree full pytest: 2284 passed, 59 skipped;
+  - live Playwright `kiosk-revoke-reenroll-live.spec.js` 3/3;
+  - CI green on every merged head (one WebKit flake in `app-support-widget` back-to-top on the #75 push run passed on rerun; unrelated to this release);
+  - isolated qualification of the exact `.399` image on a throwaway network: 22/22. It upgraded in place from the live `.398` image at `0059` and covered:
+    - 0061 cleared the hashes of revoked rows, and 0062 backfilled them;
+    - the ACTIVE kiosk's own token still works;
+    - observe mode allows and records;
+    - heartbeat telemetry;
+    - a cross-site revoke gets 403; a same-origin one gets 200;
+    - a revoked→ACTIVE identity gets 403 in observe mode;
+    - both preflight SQL files run read-only with no credential material in the output;
+    - downgrade to `0059` works.
+  - The QA lane independently ran 39/39 on exact `main` plus a production-shaped upgrade rehearsal.
+- **Production GO/NO-GO:** NO-GO for a broad deploy until the owner gives an explicit go. The read-only production preflight (`scripts/preflight/kiosk_trust_20261203.sql`) has NOT been run, because no agent here has production DB access; it must be run by someone with production admin access before deploy.
+  - Deploy ONLY with `MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe`. Leave the bridge and autobind OFF.
+  - Then run the Origin/Host smoke test from the manifest.
+  - Then rotate the exposed kiosk credential with the new UI; the deploy itself does not rotate it. Details are in the private report, not in this public repo.
+  - Switch to `enforce` only after `scripts/preflight/kiosk_token_enforce_gate.sql` is clean following a soak.
+- **Migration risks:**
+  - `0060`: concurrent index; safe online.
+  - `0061`: data-only and irreversible. It clears hashes on non-ACTIVE rows, which are already revoked credentials.
+  - `0062`: adds a table and a column, and is reversible.
+  - Rollback: `alembic downgrade 0059…` with the `.399` image, then the `.398` image by digest.
+- **Next:** #73 (kiosk device details) merges after this, as migration `0063` on `0062`. It needs a merge of `main` + CI + review.
 
 ## Current handoff — Kiosk token observe→enforce rollout (2026-12-03)
 - Branch `agent/claude/kiosk-token-observe`, stacked on #74 (`agent/claude/kiosk-revoke-durable`); migration `0062` follows `0061`.
 - **Why:** ESP firmware treats a 403 on START/FINISH as a final business rejection and DROPS the transaction (review of #69). Enforcing #69's own-token gate on a kiosk with a missing or mismatched token would silently lose work.
 - **`MESFLOW_KIOSK_TOKEN_ENFORCEMENT`** = `enforce` (default; any value other than `observe`) or `observe`. In observe mode, failing requests on the token-gated routes are allowed but recorded.
-- **`kiosk_token_observations`** (device_uuid, route, reason ok|missing|mismatch, last_outcome telemetry|refused|allowed_observe|allowed_bridge, hits, first/last seen):
+- **`kiosk_token_observations`** (device_uuid, route, reason ok|missing|mismatch, outcome telemetry|refused|allowed_observe|allowed_bridge as part of the key, hits, first/last seen; heartbeat telemetry sampled at most once per key per minute):
   - written on every gated-route failure;
   - written on every `/api/station/heartbeat` as telemetry; the heartbeat never refuses;
   - never stores the token itself.

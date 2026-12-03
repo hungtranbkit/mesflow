@@ -404,17 +404,21 @@ def _kiosk_token_state(identity):
 
 
 def _observe_kiosk_token(identity,state,outcome):
-    """Best-effort per-device/route/reason counter (kiosk_token_observations).
+    """Best-effort per-device/route/reason/outcome counter (kiosk_token_observations).
     Evidence for the observe -> enforce switch; never breaks the request."""
     try:
         from mesflow.db.connection import transaction
         route=str(getattr(request.url_rule,'rule','') or request.path)[:120]
         with transaction() as conn:
             with conn.cursor() as cur:
-                cur.execute("""INSERT INTO kiosk_token_observations(device_uuid,route,reason,last_outcome,hits,first_seen_at,last_seen_at)
+                # Outcome is part of the key (a refusal is never overwritten by a
+                # later allow). Heartbeat telemetry is sampled: at most one write
+                # per key per minute; every non-telemetry outcome is counted.
+                cur.execute("""INSERT INTO kiosk_token_observations(device_uuid,route,reason,outcome,hits,first_seen_at,last_seen_at)
                     VALUES(%s,%s,%s,%s,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
-                    ON CONFLICT(device_uuid,route,reason) DO UPDATE SET hits=kiosk_token_observations.hits+1,
-                    last_outcome=EXCLUDED.last_outcome,last_seen_at=CURRENT_TIMESTAMP""",
+                    ON CONFLICT(device_uuid,route,reason,outcome) DO UPDATE SET hits=kiosk_token_observations.hits+1,
+                    last_seen_at=CURRENT_TIMESTAMP
+                    WHERE EXCLUDED.outcome<>'telemetry' OR kiosk_token_observations.last_seen_at<CURRENT_TIMESTAMP-INTERVAL '60 seconds'""",
                     (str(identity.get('device_uuid') or '')[:80],route,state,outcome))
     except Exception:
         import logging
