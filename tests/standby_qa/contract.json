@@ -1,7 +1,7 @@
 {
-  "status": "bound-local+e2e",
+  "status": "bound-local+e2e+regression",
   "design": "PR #81 docs/business-continuity/09-main-first-local-standby.md",
-  "observed_implementation": "PR #83 agent/claude/local-standby-mvp-20261203 @ 269ce8b (ADR-002): migration 0064_local_standby, /api/standby/v1/* (15 routes, flag MESFLOW_STANDBY_ENABLED), node package standby/mesflow_standby",
+  "observed_implementation": "PR #83 agent/claude/local-standby-mvp-20261203 @ 49b7232 (ADR-002 rev.2, contracts v1.1): migration 0064_local_standby (8 tables), /api/standby/v1/* incl. /admin/preview + /admin/decisions, node drain/freeze; flag MESFLOW_STANDBY_ENABLED",
   "candidate_prefixes": [
     "/api/standby/v1",
     "/api/emergency/v1"
@@ -28,6 +28,8 @@
   },
   "bindings": {
     "laptop": "tests/standby_qa/bindings/dell_adr002.py (unit, tests/test_standby_qa_bound_dell_local.py)",
-    "main_e2e": "tests/integration/test_standby_e2e_qa_pg.py (real node <-> mesflow-test-api-standby)"
+    "main_e2e": "tests/integration/test_standby_e2e_qa_pg.py (real node <-> mesflow-test-api-standby)",
+    "regression": "tests/integration/test_standby_regress_qa_pg.py (r1-r8, no xfail; failed on 446b2c9 CI 47137200605, pass on 49b7232 CI 47145049582)",
+    "migration_order": "tests/integration/test_standby_migration_order_qa_pg.py (0063 -> 0064)"
   }
 }

@@ -114,8 +114,8 @@ Cần đúng 1 file adapter (không sửa kịch bản):
 | L03 stale 1 h → `SNAPSHOT_STALE`; 12 h → START bị chặn, FINISH được | PASS |
 | L04 revoke / QC hold fail-closed; ownership chưa xác minh → provisional | PASS |
 | L05 bật Emergency chỉ bằng tay (vai trò + PIN + Main probe fail) | PASS |
-| L06 không tự failback | PASS phần không-failback. Bước "drain" **không có trong ADR-002**; handback/receipt được kiểm ở e2e |
-| L07 `UNKNOWN_PRIOR_OUTCOME` theo cửa sổ thời gian | **XFAIL (độ lệch thiết kế)**, xem F3 |
+| L06 không tự failback | `446b2c9`: PASS phần không-failback (chưa có drain). **`49b7232`: PASS đầy đủ** (drain → DRAINING → FROZEN → receipt) |
+| L07 `UNKNOWN_PRIOR_OUTCOME` theo cửa sổ thời gian | `446b2c9`: XFAIL (độ lệch F3). **`49b7232`: PASS** (cửa sổ 15 phút + `prior_unknown`), đã bỏ xfail |
 | L08 `kill -9` sau ACK: không mất ACK, `seq` không tái dùng, `integrity_check` ok | PASS |
 | L09 đầy đĩa (`RLIMIT_FSIZE`): không ACK giả, fail-closed `JOURNAL_READ_ONLY`, ghi lại được sau khi có chỗ | PASS |
 | L10 giữ timestamp lúc ghi | PASS |
@@ -203,7 +203,31 @@ File: `tests/integration/test_standby_regress_qa_pg.py`.
 
 **Phân tách nhiệm vụ "người capture":** node hiện không ghi user capture (chỉ `activated_by`). Khi fix thêm trường này, QA bind thêm kiểm `approver ≠ captured_by`.
 
-**L07** (`UNKNOWN_PRIOR_OUTCOME` theo cửa sổ thời gian) **không** nằm trong danh sách fix của Dell. Vẫn là XFAIL độ lệch (§9.1) và cần owner chấp nhận hoặc yêu cầu.
+**L07**: contracts v1.1 thêm cờ advisory `UNKNOWN_PRIOR_OUTCOME` (START trong 15 phút sau khi kích hoạt, hoặc `prior_unknown` do người vận hành khai báo). L07 pass trên `49b7232`, không còn xfail.
+
+### 10.1 Kết quả trên SHA fix `49b7232` (contracts v1.1)
+- **Nhánh QA:** `qa/standby-fix-49b7232` @ `1e706ed` = **đúng** Dell `49b7232` + harness #82. **CI run 47145049582: success.** CI của Dell trên cùng SHA: run 47143993928, success.
+- **Toàn suite:** unit 594 passed; static 1221 passed; behavior 45 passed; integration 779 passed, 23 skipped; Playwright 624 passed. **0 failed, 0 xfail.**
+- **Regression:** `r1`, `r2a`, `r2b`, `r2c`, `r3`–`r8`, **10/10 PASS**. Đây là các test đã FAIL trên `446b2c9`.
+  - Binding: `GET /admin/preview` → `manifest_sha256`; `POST /admin/decisions {decision_id, …}`; node `drain()` / `freeze()`.
+  - `r2c` nhận **403** (`FOUR_EYES`) cho activator.
+  - `r3`: thêm event ngoài manifest, hoặc đổi action → 409; event ngoài manifest không bị áp dụng.
+  - `r4`: replay cùng `decision_id` → `duplicate:true`, vẫn 1 phiên; cùng id nhưng body khác → 409.
+  - `r5`: conflict trùng START được gắn review; thử apply không tạo phiên thứ hai; discard được; handback duyệt được.
+  - `r6`: không START nào được nhận sau khi `drain()` trả về; FINISH phiên cuối → FROZEN, `hwm_seq` = dòng cuối journal = `max_seq` gửi cho Main.
+  - `r7`: mất ACK khi yêu cầu handback → vẫn đóng băng; gửi lại trả cùng `handback_id`/HWM.
+- **E2E 5/5:**
+  - import mất ACK → Main có đúng 2 dòng staged, gửi lại không thêm dòng;
+  - chỉ có phiên sau khi người thứ hai duyệt, good=5, timestamp gốc;
+  - `FENCED` là xung đột *hard* (chỉ discard được), sự kiện trước thu hồi grant được áp dụng.
+- **Laptop 12/12** (gồm L06 drain/receipt và L07): không skip, không xfail. Receipt dùng Main giả ký bằng key QA; đối soát thật được kiểm ở e2e.
+- **Default OFF:** `test_standby_surface_default_off_and_writes_nothing` tự dò **mọi** route mới (`/admin/preview`, `/admin/decisions`, `/admin/console`, …): PASS.
+- **Còn skip (không phải pass):** 20 kịch bản trừu tượng M/L trong `test_standby_contract_pg.py` là `BOUND ELSEWHERE` (đã chạy qua binding trên); 2 test của Dell cần `cryptography`.
+
+### 10.2 Ghi chú sau fix
+- **Migration sửa tại chỗ:** `0064_local_standby` được sửa tại chỗ (5 → 8 bảng) chứ không thêm revision mới. Chấp nhận được vì chưa merge và production chưa chạy. Nhưng DB DEV nào đã upgrade lên 0064 cũ sẽ **thiếu** 3 bảng mới (alembic không chạy lại). Phải downgrade về 0063 (xóa dữ liệu standby DEV) rồi upgrade lại.
+- **SoD "người capture":** Main từ chối activator **và** người yêu cầu handback. Node không ghi user capture, vì capture là quét của công nhân, không có tài khoản. Nếu owner muốn tách thêm người vận hành kiosk standby thì cần trường mới.
+- **`standby_audit` append-only** (trigger chặn UPDATE/DELETE). Fixture QA không xóa audit; dữ liệu test tích lũy trong DB test là chấp nhận được.
 
 ## 11. Review read-only PR #73 và thứ tự migration 0063 → 0064
 - **#73** (`agent/claude/kiosk-details-20261203`, head `6262423`): migration `0063_kiosk_device_details`, `down_revision 0062`. CI xanh (run 47078471162, 47078482030).
@@ -247,3 +271,4 @@ Chỉ laptop/VM **DEV**, Main **DEV**, dữ liệu tổng hợp. Ghi commit SHA,
 
 ## 13. Còn pending
 - **Bench phần cứng/VM DEV** (§12): chưa chạy, vì lane này không có thiết bị DEV. **Không** có nghiệm thu vật lý; không chạm laptop xưởng hay production.
+- **Merge:** chờ owner. Thứ tự #73 → rebase #83 → #83 (§11). QA không merge.
