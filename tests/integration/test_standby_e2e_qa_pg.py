@@ -14,7 +14,7 @@ import pytest
 
 try:
     from standby_qa_support import (API, BASE_URL, StandbyError, _activate, _ev, _sessions, _sync,  # noqa: F401
-                                    admin, approver, node)
+                                    admin, approve_all, approver, drain_freeze, main_rows, node, preview)
 except ImportError as exc:
     pytest.skip(str(exc), allow_module_level=True)
 
@@ -49,8 +49,12 @@ def test_e2e_confirmed_path_lost_ack_original_time_and_approved_handback(node, d
     time.sleep(3)                                        # import clearly later than capture
     proxy.drop_import = 1
     assert svc.upload_once().get('error') == 'NO_RESPONSE'
-    assert len(_sessions(db, n['employee_id'])) == 1, 'Main committed although the node saw no ACK'
-    svc.upload_all()
+    assert len(main_rows(db, n['id'])) == 2, 'Main committed although the node saw no ACK'
+    svc.upload_all()                                     # resend after lost ACK: duplicates, not new rows
+    assert len(main_rows(db, n['id'])) == 2
+    assert {s for s, _ in _sync(n).values()} <= {'STAGED', 'QUARANTINED'}, _sync(n)   # sent, NOT official
+    assert _sessions(db, n['employee_id']) == [], 'staged events applied without approval'
+    approve_all(approver, n)                             # second person, contracts v1.1
     states = _sync(n)
     assert {s for s, _ in states.values()} == {'APPLIED'}, states
     rows = _sessions(db, n['employee_id'])
@@ -60,10 +64,11 @@ def test_e2e_confirmed_path_lost_ack_original_time_and_approved_handback(node, d
 
     assert svc.reconcile()['ok'] is True
     assert svc.mode(n['station']) == 'EMERGENCY', 'auto failback after Main became reachable'
-    hb = svc.request_handback(n['station'], 'admin')
-    with pytest.raises(StandbyError) as exc:          # handback requested -> no new local writes
+    drain_freeze(n)
+    with pytest.raises(StandbyError) as exc:          # frozen -> no new local writes
         svc.record_event(_ev(n, 'START'))
     assert exc.value.code == 'STANDBY_NOT_ACTIVE'
+    hb = svc.request_handback(n['station'], 'admin')
     assert svc.poll_handback(n['station'])['state'] != 'APPROVED'
     assert svc.mode(n['station']) != 'NORMAL'
     r = approver.post(f"{API}/admin/handbacks/{hb['handback_id']}/approve", json={'note': 'QA approve'}, timeout=15)
@@ -80,8 +85,11 @@ def test_e2e_partition_override_is_quarantined_and_blocks_handback(node, db, app
     a = svc.record_event(_ev(n, 'START'))
     assert a['status'] == 'PROVISIONAL' and 'ACTIVATION_PROVISIONAL' in a['reasons'], a
     svc.upload_all()
-    assert [s for s, _ in _sync(n).values()] == ['QUARANTINED']
+    assert [s for s, _ in _sync(n).values()] == ['QUARANTINED'], _sync(n)
+    assert main_rows(db, n['id'])[a['event_id']]['review_reasons'], 'provisional event staged without review flags'
     assert _sessions(db, n['employee_id']) == [], 'provisional event applied without review'
+    drain_freeze(n)
+    svc.upload_all()
     hb = svc.request_handback(n['station'], 'admin')
     r = approver.post(f"{API}/admin/handbacks/{hb['handback_id']}/approve", json={'note': 'QA too early'}, timeout=15)
     assert r.status_code == 409, r.text
@@ -117,12 +125,12 @@ def test_e2e_lost_ack_web_start_then_emergency_start_does_not_double(node, db, a
     assert len(_sessions(db, node['employee_id'])) == 1, 'lost-ACK re-entry created a duplicate session'
 
 
-def test_e2e_event_written_after_grant_revoke_is_fenced(node, db, admin):
+def test_e2e_event_written_after_grant_revoke_is_fenced(node, db, admin, approver):
     n, svc, proxy = node, node['svc'], node['proxy']
     assert svc.refresh_snapshot()['accepted'] is True
     proxy.main_down = True                               # partition: the node cannot learn of the revoke
     assert _activate(n)['ownership'] == 'VERIFIED'
-    before = svc.record_event(_ev(n, 'START'))           # owned at capture time -> legitimately applied
+    before = svc.record_event(_ev(n, 'START'))           # owned at capture time -> may be applied
     r = admin.post(f"{API}/admin/grants/{n['station_id']}/revoke", json={'reason': 'QA fence'}, timeout=10)
     assert r.status_code == 200, r.text
     time.sleep(1.1)
@@ -130,11 +138,15 @@ def test_e2e_event_written_after_grant_revoke_is_fenced(node, db, admin):
                                   defect_qty=0, rework_qty=0))
     assert after['status'] == 'CONFIRMED_LOCAL', after  # the node still believes it owns the station
     svc.upload_all()
-    states = _sync(n)
-    assert states[before['event_id']][0] == 'APPLIED', states
-    assert states[after['event_id']][0] == 'QUARANTINED' and 'FENCED' in json.dumps(states[after['event_id']][1]), states
-    rows = _sessions(db, n['employee_id'])
-    assert len(rows) == 1 and rows[0]['ended_at'] is None, 'fenced FINISH was applied'
+    rows = main_rows(db, n['id'])
+    assert 'FENCED' in (rows[after['event_id']]['review_reasons'] or []), rows
+    assert after['event_id'] in preview(approver, n)['hard'], 'FENCED must be a hard conflict (discard only)'
+    approve_all(approver, n)                             # applies everything that is not hard
+    rows = main_rows(db, n['id'])
+    assert rows[before['event_id']]['state'] == 'APPLIED', rows
+    assert rows[after['event_id']]['state'] != 'APPLIED', rows
+    sess = _sessions(db, n['employee_id'])
+    assert len(sess) == 1 and sess[0]['ended_at'] is None, 'fenced FINISH was applied'
 
 
 def test_e2e_qc_hold_from_real_snapshot_fails_closed(node, db, api):

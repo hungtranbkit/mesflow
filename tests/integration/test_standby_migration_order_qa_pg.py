@@ -4,9 +4,10 @@ downgrade and re-upgrade on a scratch database. Synthetic rows only.
 0064_local_standby has down_revision 0063_kiosk_device_details (PR #73), so #83 is
 stacked on #73. This checks that 0064 is purely additive on top of 0063: existing
 kiosk rows and #73's device-detail columns survive, and downgrade to 0063 removes
-only the five standby tables. Skips when the tree has no 0064 migration.
+only the standby_* tables. Skips when the tree has no 0064 migration.
 """
 import os
+import re
 import subprocess
 import uuid
 from pathlib import Path
@@ -22,7 +23,9 @@ if not (ROOT / 'app' / 'migrations' / 'versions' / '0064_local_standby.py').is_f
 pytestmark = pytest.mark.postgres
 APP_DIR = str(ROOT / 'app')
 BASE_DSN = os.environ.get('DATABASE_URL', 'postgresql://mesflow_test:mesflow_test_password@postgres-test:5432/mesflow_test')
-STANDBY_TABLES = {'standby_nodes', 'standby_station_grants', 'standby_activators', 'standby_import_events', 'standby_handbacks'}
+MIGRATION = ROOT / 'app' / 'migrations' / 'versions' / '0064_local_standby.py'
+# Whatever 0064 creates (5 tables at 446b2c9, 8 at 49b7232): all must be new and named standby_*.
+STANDBY_TABLES = set(re.findall(r'CREATE TABLE IF NOT EXISTS (\w+)', MIGRATION.read_text()))
 
 
 def _dsn(name):
@@ -58,6 +61,7 @@ def test_0063_to_0064_is_additive_and_round_trips():
                          VALUES('QA-MIG-1','QA synthetic','ACTIVE','qa','4.0.0','QA-DEV-NET',7)""")
         v0, t0, c0, row0 = _state(dsn)
         assert v0 == '0063_kiosk_device_details' and not (STANDBY_TABLES & t0)
+        assert STANDBY_TABLES and all(t.startswith('standby_') for t in STANDBY_TABLES), STANDBY_TABLES
 
         r = _alembic('upgrade', '0064_local_standby', dsn=dsn)
         assert r.returncode == 0, r.stderr[-2000:]
