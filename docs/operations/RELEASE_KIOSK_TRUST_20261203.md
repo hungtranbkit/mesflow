@@ -2,17 +2,19 @@
 
 This is a public repository, so no environment names, device identifiers or credentials appear here.
 
-## Contents and merge order (merge in this exact order; each must be green first)
+## Contents and merge order (merge in this exact order; each must be green and reviewed at its exact head)
 
 | # | PR / branch | What | Migration |
 |---|---|---|---|
-| 1 | #69 `agent/claude/kiosk-trust-audit` | Legacy ESP data/mutation routes require the kiosk's OWN `X-Kiosk-Token` | none |
+| 1 | #69 `agent/claude/kiosk-trust-audit` (**merged**) | Legacy ESP data/mutation routes require the kiosk's OWN `X-Kiosk-Token` | none |
 | 2 | #70 `agent/claude/login-hardening` | Same-origin `/login?next`; lockout-resistant failed-login throttle (device-cookie buckets) | `0060` (concurrent partial index) |
-| 3 | B8 `agent/claude/kiosk-revoke-durable` (stacked on #70) | Leaving ACTIVE clears the kiosk token; re-activation never revives one; CSRF guard on kiosk credential admin routes | `0061` (data only) |
-| 4 | #72 `agent/claude/kiosk-reenroll-ui-20261203` | "Thu hồi & đăng ký lại" / "Khóa" on hardware kiosk cards | none |
-| 5 | `integration/kiosk-trust-20261203` | Live Playwright test of the whole flow + this manifest + read-only preflight | none |
+| 3 | #74 `agent/claude/kiosk-revoke-durable` | Leaving ACTIVE clears the kiosk token; re-activation never revives one; CSRF guard on kiosk credential admin routes | `0061` (data only) |
+| 4 | #76 `agent/claude/kiosk-token-observe` | `MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe\|enforce` + `kiosk_token_observations`; revoked identities refused in every mode | `0062` (table + column) |
+| 5 | #72 `agent/claude/kiosk-reenroll-ui-20261203` | "Thu hồi & đăng ký lại" / "Khóa" on hardware kiosk cards | none |
+| 6 | #75 `integration/kiosk-trust-20261203` | Live Playwright test of the whole flow + this manifest + read-only preflights | none |
+| 7 | #73 (device details, separate lane) | after this release; its migration must be `0063` (down_revision `0062`) | `0063` |
 
-#69 and #70 both add a section at the top of `PROJECT_CONTEXT.md` and a block in `core/config.py`; resolve by keeping both (the integration branch shows the resolution).
+Stacked PRs (#74 on #70, #76 on #74) are updated by merging their base after it lands; never force-pushed.
 
 ## Build and promote
 
@@ -28,25 +30,40 @@ One release build of the merged `main` commit (`scripts/build-release.sh`, new v
 - **Section 6:** users at 10 or more failures in the last 15 min would see 429 from unknown clients right after deploy. Expected 0.
 - **Section 7:** no invalid indexes. If `0060` is interrupted, the concurrent index can be left INVALID; drop and re-run it.
 
+## Hard rules for this release (NO-GO if violated)
+
+- **Deploy with `MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe`.**
+  - **Why:** ESP firmware treats a 403 on START/FINISH as final and DROPS the transaction. Enforcing the own-token gate before every kiosk is proven to present its own token would silently lose production work.
+  - **When to switch to `enforce`:** only after a soak (at least one full shift per station), and only once `scripts/preflight/kiosk_token_enforce_gate.sql` shows:
+    - section B: no rows for ACTIVE kiosks;
+    - section C: no silent ACTIVE kiosks;
+    - section D: no revoked-but-ACTIVE identities.
+  - The switch is a config change plus restart, and needs its own human approval.
+- **Do NOT set `MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1`** unless preflight section 4 proves tokenless legacy hardware exists. Even then, revoked identities stay refused (#76).
+- **Do NOT set `MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=1` together with the bridge.**
+- **Rotation of a leaked kiosk token:** status → PENDING (UI "Thu hồi & đăng ký lại" after this release, or the console call before), then approve the code on the device's screen; the device claims. This is safe before or after the deploy; after is stronger.
+
 ## Deploy steps (human-approved)
 
 1. Take a DB backup or checkpoint, per the standard deploy path.
 2. Deploy the image. The entrypoint runs `alembic upgrade head`: `0060` builds the index CONCURRENTLY (no write lock on `audit_logs`), and `0061` runs two small UPDATEs on `kiosk_identities`.
 3. Verify:
    - `/health` and `/version`;
-   - the `alembic_version` row is `0061_kiosk_inactive_no_token`;
+   - the `alembic_version` row is `0062_kiosk_token_observations`, and the app runs with `MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe`;
    - the preflight shows section 3 = 0 and the index present.
 4. Smoke test:
    - **Kiosk:** one bound kiosk heartbeats; its catalog refresh (`/api/kiosk/offline-snapshot`) returns 200; one offline replay, if any is queued, succeeds.
    - **Login:** admin login succeeds and sets the `mf_login_device` cookie.
    - **Kiosk-management page:** it renders the new buttons on hardware cards only.
+   - **Origin/Host check:** do ONE same-origin admin write through the public URL, e.g. rename a kiosk to its current name. A 403 `CROSS_SITE_REQUEST_REFUSED` means the edge rewrites Host. In that case set `MESFLOW_TRUSTED_ADMIN_ORIGINS` to the public host, or roll back.
+   - **Telemetry:** after the first kiosk heartbeat, `kiosk_token_observations` has a `/api/station/heartbeat` row for it.
 
 ## Rollback
 
 Per `docs/operations/ROLLBACK.md`, downgrade the schema with the CURRENT image before swapping images:
 
 ```
-alembic downgrade 0059_operation_legacy_qr_ascii_alias_index   # 0061 no-op, 0060 drops the index
+alembic downgrade 0059_operation_legacy_qr_ascii_alias_index   # 0062 drops table+column, 0061 no-op, 0060 drops the index
 ```
 
 Then deploy the previous image digest.

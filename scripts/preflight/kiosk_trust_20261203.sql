@@ -5,7 +5,7 @@
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f kiosk_trust_20261203.sql
 BEGIN TRANSACTION READ ONLY;
 
-\echo '1. schema position (expect 0059 before this release; 0061 after)'
+\echo '1. schema position (expect 0059 before this release; 0062 after)'
 SELECT version_num FROM alembic_version;
 
 \echo '2. kiosk identities by status / credential presence'
