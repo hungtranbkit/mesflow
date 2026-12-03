@@ -281,12 +281,14 @@ class KioskRepository:
             raise RepositoryError('invalid kiosk token')
         return row
     # Identity columns an authenticated heartbeat refreshes, and the device
-    # details (migration 0060) it reports. Unauthenticated heartbeats touch
+    # details (migration 0062) it reports. Unauthenticated heartbeats touch
     # none of them -- see record_unverified_heartbeat().
     _HB_IDENTITY_FIELDS=('firmware_version','firmware_build','hardware_model','hardware_profile','firmware_artifact_id',
                          'ota_capable','boot_id','uptime_seconds','boot_reason')
     _HB_DETAIL_FIELDS=('details_schema_version','wifi_ssid','reported_mac','reported_local_ip','reported_server_origin',
                        'observed_server_origin','boot_count','reset_reason','abnormal_boot_streak')
+
+    _HB_VOLATILE_FIELDS=frozenset({'uptime_seconds'})
 
     @staticmethod
     def token_matches(token_hash:Any,token:Any)->bool:
@@ -330,7 +332,10 @@ class KioskRepository:
                 new_boot=new['boot_id']
                 boot_loop=bool(new_boot and current.get('boot_id') and new_boot!=current.get('boot_id') and current.get('boot_recent') and uptime<300)
                 identity={k:current[k] for k in ('id','device_uuid','status','station_id','display_number')}
-                changed=[k for k,v in new.items() if v!=current.get(k)]
+                # uptime_seconds moves on every heartbeat (firmware sends
+                # millis()/1000), so it never counts as a change by itself; it
+                # is refreshed with the once-a-minute verified write instead.
+                changed=[k for k,v in new.items() if k not in self._HB_VOLATILE_FIELDS and v!=current.get(k)]
                 if changed or current.get('verified_due'):
                     assignments=','.join(f'{k}=%s' for k in new)
                     cur.execute(f"""UPDATE kiosk_identities SET {assignments},

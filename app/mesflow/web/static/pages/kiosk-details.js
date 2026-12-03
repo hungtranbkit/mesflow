@@ -31,6 +31,9 @@
   // Freshness of the authenticated details, from the server clock.
   function freshness(k){
     const age=ageSeconds(k,k.details_verified_at);
+    if(age===null&&/^WEB-/i.test(String(k.device_uuid||''))){
+      return {key:'unknown',label:'Kiosk trình duyệt',hint:'Kiosk trình duyệt không gửi thông tin phần cứng (Wi-Fi, MAC, firmware).'};
+    }
     if(age===null){
       return has(k.last_unverified_heartbeat_at)
         ?{key:'unverified',label:'Chưa xác thực',hint:'Chỉ nhận heartbeat không có token hợp lệ; thông tin thiết bị không được cập nhật.'}

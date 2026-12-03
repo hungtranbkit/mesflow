@@ -23,7 +23,8 @@ const KIOSKS = [
     station_code: 'ST-02', online: false, server_now: NOW, details_verified_at: STALE, wifi_ssid: EVIL_SSID, wifi_rssi: -84,
     reported_server_origin: 'http://192.168.1.10:8080', reported_server_env: 'DEV',
     observed_server_origin: 'https://mes.example.vn', observed_server_env: 'PROD', boot_reason: '9',
-    // Legacy firmware (no device_details_version) but authenticated: numeric code shown; USB MAC differs.
+    // Authenticated, partly reported: numeric boot_reason only (no v1 reset_reason), and a reported MAC
+    // that differs from the USB-proven one.
     reported_mac: '02:00:00:00:00:01', usb_provision_mac: '84:C7:BB:79:39:6C' },
   { id: 3, device_uuid: 'cccccccc-3333-4333-8333-cccccccccccc', display_number: 3, device_name: 'Máy cũ', status: 'ACTIVE',
     online: false, server_now: NOW, details_verified_at: null, last_unverified_heartbeat_at: FRESH,
@@ -31,6 +32,8 @@ const KIOSKS = [
     firmware_version: '4.0.0', wifi_rssi: -40, last_ip: '10.0.0.9' },
   { id: 4, device_uuid: 'dddddddd-4444-4444-8444-dddddddddddd', display_number: 4, device_name: 'Máy chưa từng gửi', status: 'ACTIVE',
     online: false, server_now: NOW, details_verified_at: null },
+  { id: 6, device_uuid: 'WEB-KIOSK-01', display_number: null, device_name: 'Trình duyệt xưởng', status: 'ACTIVE',
+    online: true, server_now: NOW, details_verified_at: null, last_heartbeat_at: FRESH },
   { id: 5, device_uuid: 'eeeeeeee-5555-4555-8555-eeeeeeeeeeee', display_number: 5, device_name: 'Máy mất kết nối', status: 'ACTIVE',
     online: false, server_now: NOW, details_verified_at: OLD, wifi_ssid: 'Kho', wifi_rssi: -71 },
 ];
@@ -108,8 +111,11 @@ for (const viewport of [{ name: 'desktop', width: 1366, height: 900 }, { name: '
       }
       await expect(legacy.locator('.kd')).toContainText('Heartbeat chưa xác thực cuối');
       await expect(legacy).not.toContainText('10.0.0.9');
+      // Unverified legacy firmware value is not shown on the card either.
+      await expect(legacy).not.toContainText('4.0.0');
+      await expect(page.locator('.kiosk-card[data-device="WEB-KIOSK-01"] .kd-fresh')).toHaveText('Kiosk trình duyệt');
       await expect(card(page, KIOSKS[3]).locator('.kd-fresh')).toHaveText('Chưa có dữ liệu');
-      await expect(card(page, KIOSKS[4]).locator('.kd-fresh')).toHaveText('Mất kết nối');
+      await expect(card(page, KIOSKS.find(k => k.device_name === 'Máy mất kết nối')).locator('.kd-fresh')).toHaveText('Mất kết nối');
 
       // Selecting a kiosk shows the full panel above its timeline.
       await legacy.locator('.kiosk-device-label').click();

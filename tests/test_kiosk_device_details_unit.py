@@ -273,17 +273,94 @@ def test_station_heartbeat_with_token_persists_validated_details(wired):
     assert 'uuid_mismatch' not in details
 
 
-def test_station_heartbeat_body_naming_another_kiosk_stores_no_details(wired):
-    # The token proves ESP-UNIT-1 (identity mocked from the header path); the
-    # body claims another device_uuid, so no device detail may be stored.
+def test_v2_heartbeat_body_naming_another_kiosk_stores_no_details(wired):
+    # v2 resolves the kiosk from device_id and the token is valid for it; the
+    # body's device_uuid names another kiosk, so liveness is recorded but no
+    # device detail is. (On /station/heartbeat the body's device_uuid selects
+    # the identity itself, so there a foreign uuid is simply a wrong token.)
     client, rec = wired
-    r = client.post('/api/station/heartbeat', json={**BODY, 'device_uuid': 'OTHER-KIOSK'},
-                    headers={'X-Kiosk-Token': TOKEN, 'X-Device-UUID': 'ESP-UNIT-1'})
-    assert r.status_code == 200 and r.get_json()['details_verified'] is True
+    r = client.post('/api/kiosk/v2/heartbeat', json={**BODY, 'device_id': 'ESP-UNIT-1', 'device_uuid': 'OTHER-KIOSK'},
+                    headers={'X-Kiosk-Token': TOKEN})
+    assert r.status_code == 200 and r.get_json()['accepted'] is True
     [(kind, device, _mapped, details)] = rec.calls
     assert kind == 'heartbeat' and device == 'ESP-UNIT-1'
     for key in ('wifi_ssid', 'reported_mac', 'reported_local_ip', 'reported_server_origin', 'reset_reason'):
         assert details[key] is None, key
+
+
+# ---- repository: no redundant identity writes --------------------------------
+
+class _FakeCursor:
+    def __init__(self, current):
+        self.current, self.sql, self._last = current, [], None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.sql.append(' '.join(sql.split()))
+        if 'FOR UPDATE' in sql and 'FROM kiosk_identities' in sql:
+            self._last = dict(self.current)
+        elif sql.lstrip().startswith('UPDATE kiosk_identities'):
+            self._last = {k: self.current[k] for k in ('id', 'device_uuid', 'status', 'station_id', 'display_number')}
+        else:
+            self._last = {'device_uuid': self.current['device_uuid'], 'wifi_rssi': -60}
+
+    def fetchone(self):
+        return self._last
+
+
+class _FakeConn:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def cursor(self):
+        return self._cursor
+
+
+def _run_heartbeat(monkeypatch, current, data, details):
+    from contextlib import contextmanager
+    from mesflow.db.repositories import execution as repo_module
+    cur = _FakeCursor(current)
+
+    @contextmanager
+    def fake_transaction():
+        yield _FakeConn(cur)
+
+    monkeypatch.setattr(repo_module, 'transaction', fake_transaction)
+    KioskRepository().heartbeat(current['device_uuid'], data, details=details)
+    return [q for q in cur.sql if q.startswith('UPDATE kiosk_identities')]
+
+
+def _steady_state(**overrides):
+    details = kd.from_heartbeat(ESP64_V1, 'ESP-UNIT-1')
+    details.pop('uuid_mismatch')
+    details['observed_server_origin'] = 'https://mes.example.vn'
+    data = {'firmware_version': '7.1.0', 'firmware_build': 'B1', 'hardware_model': '', 'hardware_profile': '',
+            'firmware_artifact_id': '', 'ota_capable': False, 'boot_id': 'ab12', 'uptime_seconds': 3600,
+            'boot_reason': '1', 'ui_state': 'READY', 'wifi_rssi': -61}
+    current = {'id': 1, 'device_uuid': 'ESP-UNIT-1', 'status': 'ACTIVE', 'station_id': 3, 'display_number': 7,
+               'boot_recent': False, 'verified_due': False, **{k: data[k] for k in KioskRepository._HB_IDENTITY_FIELDS},
+               **{k: details.get(k) for k in KioskRepository._HB_DETAIL_FIELDS}}
+    current.update(overrides)
+    return current, data, details
+
+
+def test_increasing_uptime_alone_does_not_rewrite_the_identity_row(monkeypatch):
+    current, data, details = _steady_state()
+    for uptime in (3620, 3640, 3660):  # firmware heartbeats every 20 s
+        assert _run_heartbeat(monkeypatch, current, {**data, 'uptime_seconds': uptime}, details) == []
+
+
+def test_identity_row_is_written_when_due_or_when_a_value_changes(monkeypatch):
+    current, data, details = _steady_state(verified_due=True)
+    assert len(_run_heartbeat(monkeypatch, current, {**data, 'uptime_seconds': 3620}, details)) == 1
+    current, data, details = _steady_state()
+    assert len(_run_heartbeat(monkeypatch, current, {**data, 'firmware_version': '7.2.0'}, details)) == 1
+    assert len(_run_heartbeat(monkeypatch, current, data, {**details, 'wifi_ssid': 'Kho'})) == 1
 
 
 @pytest.mark.parametrize('headers', [{}, {'X-Kiosk-Token': 'wrong'}])

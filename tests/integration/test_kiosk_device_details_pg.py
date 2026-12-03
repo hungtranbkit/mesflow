@@ -192,11 +192,20 @@ def test_steady_heartbeats_do_not_rewrite_the_identity_row(db, api, kiosks):
     with db.cursor() as cur:
         cur.execute('SELECT xmin::text x FROM kiosk_identities WHERE device_uuid=%s', (device,))
         first = cur.fetchone()['x']
-    for _ in range(3):
-        assert _hb(device, token).status_code == 200
+    # Real firmware: uptime grows on every heartbeat (20 s apart); that alone
+    # must not rewrite the identity row inside the once-a-minute window.
+    for uptime in (3620, 3640, 3660):
+        assert _hb(device, token, uptime_seconds=uptime).status_code == 200
     with db.cursor() as cur:
         cur.execute('SELECT xmin::text x FROM kiosk_identities WHERE device_uuid=%s', (device,))
         assert cur.fetchone()['x'] == first
+    # ...while liveness keeps moving and a real change is still written.
+    assert _status(db, device)['last_heartbeat_at'] is not None
+    assert _hb(device, token, uptime_seconds=3680, firmware_version='7.2.0').status_code == 200
+    with db.cursor() as cur:
+        cur.execute('SELECT xmin::text x, firmware_version, uptime_seconds FROM kiosk_identities WHERE device_uuid=%s', (device,))
+        row = cur.fetchone()
+    assert row['x'] != first and row['firmware_version'] == '7.2.0' and row['uptime_seconds'] == 3680
         cur.execute("SELECT COUNT(*) n FROM audit_logs WHERE entity_type='kiosk_identity' AND entity_id=(SELECT id::text FROM kiosk_identities WHERE device_uuid=%s) AND action ILIKE '%%HEARTBEAT%%'", (device,))
         assert cur.fetchone()['n'] == 0
 
