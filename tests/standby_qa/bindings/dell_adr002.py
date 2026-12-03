@@ -164,7 +164,7 @@ class DellLocalStore:
     # -- contract
     def state(self):
         mode = self.svc.mode(STATION)
-        return {'NORMAL': 'STANDBY', 'EMERGENCY': 'EMERGENCY', 'FROZEN': 'CLOSED'}.get(mode, mode)
+        return {'NORMAL': 'STANDBY', 'EMERGENCY': 'EMERGENCY', 'FROZEN': 'CLOSED', 'HANDBACK_REQUESTED': 'CLOSED'}.get(mode, mode)
 
     def load_snapshot(self, snap):
         r = self.svc.accept_snapshot(snap)
