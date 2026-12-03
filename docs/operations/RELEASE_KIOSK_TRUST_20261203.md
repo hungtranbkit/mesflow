@@ -18,7 +18,7 @@ Stacked PRs (#74 on #70, #76 on #74) are updated by merging their base after it 
 
 ## Build and promote
 
-One release build of the merged `main` commit at version `71.0.0.399` (`scripts/build-release.sh`). `71.0.0.398` is the version currently live, so it must never be rebuilt from this source., promoted by digest through LOCAL -> PRODUCTION TEST -> PRODUCTION. Production requires explicit human approval. No rebuilds.
+One release build of the merged `main` commit at version `71.0.0.399` (`scripts/build-release.sh`). `71.0.0.398` is the version currently live, so it must never be rebuilt from this source. The `.399` image is built once and promoted by digest through LOCAL -> PRODUCTION TEST -> PRODUCTION, with no rebuilds. Production requires explicit human approval.
 
 ## Production preflight (read-only, before approval)
 
