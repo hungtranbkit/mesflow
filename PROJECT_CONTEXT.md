@@ -2,6 +2,25 @@
 
 
 
+
+## Current handoff — Integration `integration/kiosk-trust-20261203` (2026-12-03)
+- **Combines:**
+  - #69 `agent/claude/kiosk-trust-audit` @ `ecb5543`;
+  - #70 `agent/claude/login-hardening` @ `001124f`;
+  - #74 `agent/claude/kiosk-revoke-durable` @ `fb044c2` (B8, stacked on #70);
+  - #72 `agent/claude/kiosk-reenroll-ui-20261203` @ `cb06e03` (workspace-5d's UI).
+- **Conflicts:** only "both added" ones in `PROJECT_CONTEXT.md` and `core/config.py` / `web/execution.py`, resolved by keeping both sides.
+- **Integration-only commit:**
+  - `tests/e2e/kiosk-revoke-reenroll-live.spec.js`: no mocks; real admin UI plus a simulated ESP on the strict API;
+  - the `compose.test.yml` playwright service now reaches the strict API;
+  - `docs/operations/RELEASE_KIOSK_TRUST_20261203.md`: merge order, deploy, rollback;
+  - `scripts/preflight/kiosk_trust_20261203.sql`: BEGIN READ ONLY, never selects credential material.
+- **Qualification (local isolated stack):**
+  - the full `pytest tests`: 2271 passed, 59 skipped;
+  - Playwright (live spec plus the kiosk-management and admin-list specs): 13/13 passed in Chromium;
+  - the preflight SQL runs read-only and ends with ROLLBACK.
+- **Merge order:** #69 → #70 → #74 → #72 → this PR. Production deploy only with explicit owner approval, after the preflight go/no-go. Nothing has been deployed.
+
 ## Current handoff — Durable kiosk credential revocation, B8 (2026-12-03)
 - Branch `agent/claude/kiosk-revoke-durable`, stacked on `agent/claude/login-hardening` (#70), because migration `0061` follows #70's `0060`.
 - **Defect:** `POST /api/kiosk-management/<id>/status` only flipped the status. PENDING/DISABLED kept `token_hash`, and a later `{ACTIVE}` revived the old (possibly leaked) token.
