@@ -2,6 +2,28 @@
 
 
 
+
+## Current handoff — Kiosk token observe→enforce rollout (2026-12-03)
+- Branch `agent/claude/kiosk-token-observe`, stacked on #74 (`agent/claude/kiosk-revoke-durable`); migration `0062` follows `0061`.
+- **Why:** ESP firmware treats a 403 on START/FINISH as a final business rejection and DROPS the transaction (review of #69). Enforcing #69's own-token gate on a kiosk with a missing or mismatched token would silently lose work.
+- **`MESFLOW_KIOSK_TOKEN_ENFORCEMENT`** = `enforce` (default; any value other than `observe`) or `observe`. In observe mode, failing requests on the token-gated routes are allowed but recorded.
+- **`kiosk_token_observations`** (device_uuid, route, reason ok|missing|mismatch, last_outcome telemetry|refused|allowed_observe|allowed_bridge, hits, first/last seen):
+  - written on every gated-route failure;
+  - written on every `/api/station/heartbeat` as telemetry; the heartbeat never refuses;
+  - never stores the token itself.
+- **`kiosk_identities.credential_revoked_at`:**
+  - set by `set_status` when it clears a hash (B8); cleared by approve / enrollment claim / bind_legacy;
+  - backfilled for rows that are DISABLED, or PENDING with a station;
+  - token-gated routes refuse a revoked identity in EVERY mode (`KIOSK_REENROLL_REQUIRED`). This closes the #74 review finding that the bridge or observe mode would reopen a revoked-then-reactivated kiosk by uuid. Legacy kiosks that never held a token still use the bridge.
+- **Rollout rule:**
+  1. deploy with `observe`;
+  2. watch `kiosk_token_observations` until no ACTIVE hardware kiosk has missing/mismatch rows after a soak window;
+  3. switch to `enforce`.
+- **Tests:**
+  - `tests/test_kiosk_token_observe_unit.py` and `tests/integration/test_kiosk_token_observe_pg.py`;
+  - every kiosk/login/offline integration file: 241 passed;
+  - migration round trip `0062` → `0060` → head.
+
 ## Current handoff — Durable kiosk credential revocation, B8 (2026-12-03)
 - Branch `agent/claude/kiosk-revoke-durable`, stacked on `agent/claude/login-hardening` (#70), because migration `0061` follows #70's `0060`.
 - **Defect:** `POST /api/kiosk-management/<id>/status` only flipped the status. PENDING/DISABLED kept `token_hash`, and a later `{ACTIVE}` revived the old (possibly leaked) token.

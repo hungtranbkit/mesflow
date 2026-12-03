@@ -134,6 +134,11 @@ class Settings:
     # request). "1" is a temporary bridge for tokenless hardware only and
     # logs a warning on every use.
     allow_legacy_tokenless_kiosk: bool = _bool("MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK", "0")
+    # "enforce" (default) refuses a wrong/missing kiosk token on the legacy
+    # data/mutation routes; "observe" lets it through and only records it in
+    # kiosk_token_observations. Deploy a fleet in observe first: ESP firmware
+    # DROPS a START/FINISH that gets a 403.
+    kiosk_token_enforcement: str = ("observe" if os.environ.get("MESFLOW_KIOSK_TOKEN_ENFORCEMENT", "enforce").strip().lower()=="observe" else "enforce")
     # Extra host[:port] values (comma-separated) accepted in the Origin header
     # of kiosk credential admin routes, for a proxy that rewrites Host. Empty
     # by default: the Origin host must equal the request Host.
