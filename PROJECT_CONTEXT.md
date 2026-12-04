@@ -1,6 +1,16 @@
 # MESFlow project snapshot — 2026-12-04
 
-## Current handoff — Local Standby (ADR-002 rev.2 + F5), #73/#83/#82 MERGED; final main `8fbc63a`; release 71.0.0.401; DEV final artifact recorded; laptop: audited 8fbc63a package INSTALLED user-level on the real kiosk laptop + DEV acceptance PASS (official root install pending owner); NOT deployed to production
+## Current handoff — Local Standby (ADR-002 rev.2 + F5), #73/#83/#82 MERGED; final main `8fbc63a`; release 71.0.0.401; DEV final artifact recorded; laptop: audited 8fbc63a package INSTALLED user-level on the real kiosk laptop + DEV acceptance PASS (official root install pending owner); DEV self-start/recovery layer LIVE (user units + timers + persistent sbkiosk containers, drills D1-D6 PASS); NOT deployed to production
+- **DEV self-start / recovery, 2026-12-04 (task dt_a1e23c646a634fbb), branch `agent/claude/standby-devtest-recovery-20261204` (stacked on #85):** record `standby/docs/BENCH-SB-P0-09-20261204.md` §6, runbook RB-9, code `standby/packaging/devtest/` + `standby/tests/test_devtest_check.py` (10 tests; standby suite 82 passed).
+  - **Laptop:** node unit `Restart=always` + 3→60 s backoff, never gives up. `mesflow-standby-devtest-health.timer` (60 s) restarts only its own unit when the node is hung; GET only; Main loss is logged and never triggers Emergency.
+  - **Dell:**
+    - `sbkiosk-route.service` is now ENABLED, `Restart=always` with 5→120 s backoff.
+    - `sbkiosk-route-check.timer` (2 min) restarts only the route, and only when Main is ready locally and the laptop answers.
+    - The sbkiosk containers are `unless-stopped` on network `sbkiosk-net` (10.254.218.0/28); the API reaches PG by name (the old bridge IP was not reboot-safe). Env files `~/.cache/mesflow-standby-dev/sbkiosk/*.env` (0600).
+  - **Boot:** covered by the existing linger on both machines (unchanged) plus docker enabled. No real reboot was tested. Root install is NOT needed for boot coverage.
+  - **Drills** (only own units/containers): node kill -9 2.6 s; node hang → timer restart 177 s; route kill -9 5.1 s; route hang → check restart 203 s; Main stopped → node NORMAL, 409 on writes, HOLD, container stays stopped, snapshot resumes 145 s after start; PG/API crash → policy restart (API 10.2 s). Journal digest `9eb8d11c` / 977 events unchanged; no activation. Evidence `task-artifacts/standby-20261204g/`.
+  - **Gotcha:** `docker kill` is a manual stop for restart policies, so use an in-container exit to simulate a crash.
+  - **Remaining:** physical reboot/power/unplug and the real USB scanner need an on-site window; a new Emergency drill needs a new DEV grant; Docker daemon restart is untested (shared host).
 - **Kiosk laptop install, 2026-12-04 (task dt_5e163a9b294d4784, owner: "cài đi"):** details in `standby/docs/BENCH-SB-P0-09-20261204.md` §5.
   - **What is installed:** the audited package `b277f71d` (`8fbc63a`) at **user level** under the kiosk account: `~/mesflow-standby-devtest/`, unit `mesflow-standby-devtest.service` (enabled, active), URL `http://127.0.0.1:8765/`, loopback only.
   - **DEV Main:** dedicated `sbkiosk` on Dell (127.0.0.1:18421, final image). The laptop reaches it through Dell user unit `sbkiosk-route.service` (ssh -R, started, not enabled). The `sbkiosk` containers have no restart policy.
