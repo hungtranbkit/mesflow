@@ -1,6 +1,8 @@
 # ADR-001: Chiến lược liên tục sản xuất tại xưởng
 
 - **Trạng thái:** ĐỀ XUẤT (chờ owner/admin duyệt). Ngày 2026-12-03.
+
+> **ĐÃ BỊ THAY THẾ (2026-12-03):** admin chốt **Main-first + Local Standby / Emergency on-demand** trên laptop Web Kiosk (PR #79, comment `7376175389`). Mục "Quyết định" dưới đây (edge-first liên tục) **không còn hiệu lực**. Xem [09-main-first-local-standby.md](09-main-first-local-standby.md). Phần bối cảnh và so sánh vẫn dùng làm tham khảo.
 - **Bối cảnh:** xem [01-as-is-audit.md](01-as-is-audit.md) §6 (G1–G8).
   - Yêu cầu: xưởng tiếp tục ghi nhận START/FINISH **72 h** khi không có cloud.
   - Không bỏ qua QC/an toàn.

@@ -4,6 +4,8 @@
 
 Ngày 2026-12-03. **Chỉ tài liệu:** không có thay đổi code, deploy, flash, production hay secret.
 
+> **Hướng đã chốt (2026-12-03):** **Main-first + Local Standby / Emergency on-demand** ([09](09-main-first-local-standby.md)), đã hiện thực ở [ADR-002](../../standby/docs/ADR-002-local-standby.md) (PR #83). Đề xuất edge-first ở 02 §Quyết định, 03 và mục 3 "Kết luận ngắn" dưới đây **đã bị thay thế**; phần AS-IS, contract, vận hành và fault injection vẫn dùng làm tham khảo.
+
 > Repo này PUBLIC. Tài liệu chỉ nêu lớp lỗi/kiến trúc. Không có IP, hostname nội bộ, tên tunnel, MAC/UUID thiết bị, SSID hay credential.
 
 ## Tài liệu
@@ -16,6 +18,9 @@ Ngày 2026-12-03. **Chỉ tài liệu:** không có thay đổi code, deploy, fl
 | 5 | [05-operations.md](05-operations.md) | Backup/restore, RTO/RPO theo mô hình lỗi, disk-full, observability, local auth, release độc lập, threat model, runbook |
 | 6 | [06-fault-injection.md](06-fault-injection.md) | Kế hoạch fault injection trên DEV |
 | 7 | [07-backlog.md](07-backlog.md) | Backlog P0/P1: phụ thuộc, ước lượng, tiêu chí nghiệm thu |
+| 9 | [09-main-first-local-standby.md](09-main-first-local-standby.md) | **ADR-001 rev.2 (hiệu lực):** Main-first + Local Standby / Emergency on-demand |
+| QA | [qa/standby-emergency-qa.md](qa/standby-emergency-qa.md) | Kế hoạch/kết quả QA độc lập Local Standby (PR #82) |
+| Impl | [`standby/docs/`](../../standby/docs/) | ADR-002, CONTRACTS, RUNBOOK, TEST-MATRIX, BACKLOG của bản hiện thực |
 
 ## Nhãn trạng thái dùng xuyên suốt
 - **ĐÃ CÓ:** có trong code `main`, kèm commit/path/line.
