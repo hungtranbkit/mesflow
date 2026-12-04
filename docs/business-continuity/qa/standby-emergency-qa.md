@@ -327,6 +327,66 @@ Chỉ laptop/VM **DEV**, Main **DEV**, dữ liệu tổng hợp. Ghi commit SHA,
 - **Merge #83 vào `main`: GO kỹ thuật**, owner quyết. Nên sửa I6 trước hoặc cùng merge.
 - **Production: NO-GO** cho tới khi có: I9 node tests vào CI; I6 bump version + manifest; I7 guard downgrade; quyết định owner về I4; smoke DEV có verify; bench laptop §12.
 
+### 13.1 Commit tích hợp của Dell `5a092f2` (#83 head mới, release `71.0.0.401`, contracts v1.2 F5)
+
+**Commit:** Dell đã merge `origin/main` (`e25f3cb`) vào #83 (`1a93fe1`, không conflict), rồi thêm 4 commit:
+- `42e5049`: F5 fail-closed + bump `.401`;
+- `531b04f`: docs, DEV loopback ports;
+- `6947be4`: Main gắn cờ `SECOND_PATH_UNVERIFIED`;
+- `5a092f2`: docs handoff.
+
+**Thay đổi harness #82** (QA không sửa branch Dell):
+- `f227304`: `_activate` ghi `second_path` khi node hỗ trợ (tương thích ngược qua `inspect.signature`). Thêm hai test:
+  - **r9**: node từ chối kích hoạt khi thiếu second path hoặc giá trị lạ (`SECOND_PATH_UNVERIFIED`), không nhận ghi nào; có second path thì kích hoạt `CONFIRMED`.
+  - **r10**: node cấu hình tắt check → mọi event trên Main có `SECOND_PATH_UNVERIFIED`, không nằm trong `clean`. Activator vẫn bị 403; người thứ hai apply (kèm note) mới tạo phiên.
+- `355e0a5`: L05 chấp nhận mã từ chối v1.2 `SECOND_PATH_UNVERIFIED`. Trường hợp "Main chưa fail" được kiểm riêng, vẫn `MAIN_REACHABLE`.
+
+**Bằng chứng:**
+
+| Commit được test | CI | Kết quả |
+| --- | --- | --- |
+| `49b7232` + harness (`7468b77`, nhánh `qa/standby-int-e25f3cb-49b7232`): trước F5 | 47249517317 | **Đúng 2 fail: r9, r10**, đúng lý do ("second-path check must default ON", "pre-v1.2"). Integration còn lại 779 passed. |
+| `5a092f2` + harness (`9712694`, nhánh `qa/standby-fix-5a092f2`) | 47249497424 | **Python/PG: 0 fail, 0 xfail.** unit 603, static 1230, behavior 45, integration 782, "All suites passed". Theo JUnit: regress **12/12 (r9, r10 PASS)**, e2e 5/5, migration 1/1, laptop L01–L12 12/12, harness 41/41, Dell `test_standby_pg` 15/15, `test_standby_main_unit` 52 + 2 skip (`cryptography`). Job bị **cancel do `timeout-minutes: 40`** ngay khi Playwright vừa bắt đầu (runner chậm, 3 run song song). Playwright cho cùng app code `5a092f2` lấy từ run 47247961146 của Dell: **624 passed**. Diff harness chỉ thêm `tests/` + docs, không chạm UI/e2e. **Không** tính đây là một run hoàn chỉnh. |
+| `5a092f2` (CI của Dell, push) | 47247961146 | success: integration 761, Playwright 624 passed |
+| Local synthetic trên `5a092f2` | — | `standby/tests` 58 passed; unit Main + harness + kiosk 201 passed, 1 skip (`cryptography`, đã đối chiếu riêng 150/150). Harness mới chạy với `49b7232`: bound 53 passed (tương thích ngược). |
+
+**Trạng thái các phát hiện §13 trên `5a092f2`:**
+- **I6: ĐÃ SỬA.** `VERSION.txt`/`release.json`/`compose.yml` = `71.0.0.401`; có manifest `docs/operations/RELEASE_LOCAL_STANDBY_20261204.md` kèm rollback.
+- **I4 (F5): ĐÃ SỬA, fail-closed.**
+  - Node: `require_second_path=True` mặc định. Từ env chỉ `1/true/yes` mới bật; giá trị lạ (ví dụ `on`) → **tắt** (nit: nên coi giá trị lạ là lỗi cấu hình), nhưng khi đó Main vẫn gắn cờ.
+  - Main: `SECOND_PATH_UNVERIFIED` là lý do cần review, chưa phải hard conflict. Apply cần note và người thứ hai.
+  - Còn lại (owner quyết): second path là **tự khai** (enum + note), chưa có xác thực độc lập.
+- **I7: SỬA MỘT PHẦN (chỉ docs).**
+  - Manifest yêu cầu `pg_dump -t 'standby_*'` và không downgrade khi còn event `STAGED`/`RETRY`/`REJECTED_ON_APPLY` hoặc handback pending.
+  - Nhưng `0064.downgrade` vẫn DROP vô điều kiện, chưa có guard trong code.
+  - Câu "laptop journals … can be re-imported idempotently" **không đúng** cho event node đã đánh dấu `STAGED`: `pending_upload` chỉ lấy `PENDING`/`RETRY`. Cần lệnh reset/re-import trên node, hoặc sửa câu chữ.
+- **I9: CHƯA SỬA.** `scripts/test/run-all.sh` vẫn không chạy `standby/tests`.
+- **I5: CẢI THIỆN.** `dev-main-stack.sh` publish port chỉ trên `127.0.0.1` (`PORT_ON`/`PORT_OFF`). Auto-login và các cờ legacy vẫn bật trên API flag-ON, nên bốn mắt trên DEV vẫn phải kiểm bằng 2 tài khoản thật.
+- **I8: không đổi** (thấp).
+
+**DEV endpoint:**
+- Dell báo stack cô lập `sbdev401` (flag ON `127.0.0.1:18401`, flag OFF `127.0.0.1:18400`, Postgres riêng, synthetic).
+- Đó là **loopback trên máy của Dell**, máy lane QA không tới được: `curl` → connection refused. QA không có Docker để dựng lại và **không** tự deploy.
+- **Thiếu nghiệm thu độc lập** cho smoke DEV. Bằng chứng DEV hiện chỉ là tự báo cáo của Dell: e2e 45/45, console 10/10, systemd container 17/17.
+- Smoke cần QA tự chạy khi có quyền truy cập:
+  1. `GET /api/system/ready` cả hai port: `71.0.0.401`, `0064_local_standby`.
+  2. Port OFF: `/api/standby/v1/snapshot` → 404.
+  3. Port ON: snapshot không token → 401.
+  4. `tests/integration/test_standby_regress_qa_pg.py` với `MESFLOW_STANDBY_BASE_URL` trỏ port ON.
+- Shared DEV `mesflow-dev-app` (`.398`, DB `0054`) không bị chạm, đúng như nên làm.
+
+**Go/No-go trên `5a092f2`:**
+- **DEV:** GO. Dell đã dựng stack cô lập, loopback, synthetic; smoke độc lập của QA vẫn thiếu vì endpoint không truy cập được từ lane QA.
+- **Merge #83:** GO kỹ thuật, owner quyết. Nên kèm I9 (thêm `standby/tests` vào gate) và sửa câu re-import trong manifest (I7).
+- **Production:** NO-GO cho tới khi có:
+  - I7 guard downgrade trong code (hoặc archive thay vì DROP);
+  - I9;
+  - owner chấp nhận second path tự khai;
+  - smoke DEV được QA kiểm độc lập;
+  - bench laptop §12;
+  - `timeout-minutes` của CI đủ cho suite đầy đủ (run 47249497424 chạm trần 40 phút).
+- Production cũng cần owner go theo SB-P0-10; flag vẫn OFF.
+
 ## 14. Còn pending
 - **Bench phần cứng/VM DEV** (§12): chưa chạy, vì lane này không có thiết bị DEV. **Không** có nghiệm thu vật lý; không chạm laptop xưởng hay production.
 - **Merge:** chờ owner. #73 đã merge (`e25f3cb`); #83 merge sạch lên `main` (§13). QA không merge.
