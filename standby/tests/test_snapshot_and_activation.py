@@ -2,7 +2,9 @@ import base64
 import json
 
 import pytest
-from conftest import NODE, PUB, SEED, T0, ev, make_snapshot, signing
+import uuid
+
+from conftest import NODE, PUB, SEED, T0, ev, iso, make_snapshot, signing
 
 from mesflow_standby import ed25519
 from mesflow_standby.service import StandbyError
@@ -203,3 +205,47 @@ def test_f5_json_config_rejects_non_boolean(tmp_path):
         config.load(path)
     path.write_text(json.dumps({'require_second_path': False}))
     assert config.load(path).require_second_path is False
+
+
+# --- offline acceptance 2026-12-04 (kiosk laptop): the grant is re-checked for every event -------------
+def _short_grant_snapshot(valid_h, version=1, **over):
+    snap = make_snapshot(version=version, **over)
+    doc = {k: v for k, v in snap.items() if k != 'sig'}
+    doc['grants'] = [{**doc['grants'][0], 'valid_until': iso(T0 + valid_h * 3600)}]
+    return signing.sign_document(SEED, 'k1', doc)
+
+
+def test_grant_expiring_during_emergency_turns_new_events_provisional(make_service, clock):
+    s = make_service()
+    assert s.accept_snapshot(_short_grant_snapshot(2))['accepted']
+    assert _activate(s)['ownership'] == 'VERIFIED'
+    clock.t = T0 + 2 * 3600 - 1
+    before = s.record_event(ev(employee_qr='WF|EMP|E001'))
+    clock.t = T0 + 2 * 3600                     # Main fences anything received from now on
+    after = s.record_event(ev(employee_qr='WF|EMP|E002'))
+    assert before['status'] == 'CONFIRMED_LOCAL'
+    assert after['status'] == 'PROVISIONAL' and 'GRANT_EXPIRED' in after['reasons']
+    assert 'OWNERSHIP_UNVERIFIED' not in after['reasons']
+    st = s.status()['stations'][0]
+    assert st['ownership'] == 'VERIFIED' and st['grant_valid_until'] == iso(T0 + 2 * 3600)
+
+
+def test_grant_revoked_in_a_newer_snapshot_turns_new_events_provisional(make_service, clock):
+    s = make_service()
+    assert s.accept_snapshot(make_snapshot())['accepted']
+    _activate(s)
+    assert s.record_event(ev(employee_qr='WF|EMP|E001'))['status'] == 'CONFIRMED_LOCAL'
+    assert s.accept_snapshot(make_snapshot(version=2, grant=False))['accepted']
+    r = s.record_event(ev(employee_qr='WF|EMP|E002'))
+    assert r['status'] == 'PROVISIONAL' and 'GRANT_EXPIRED' in r['reasons']
+
+
+def test_finish_after_grant_expiry_is_provisional(make_service, clock):
+    s = make_service()
+    assert s.accept_snapshot(_short_grant_snapshot(2))['accepted']
+    _activate(s)
+    start = s.record_event(ev(employee_qr='WF|EMP|E001'))
+    clock.t = T0 + 3 * 3600
+    fin = s.record_event({'event_id': str(uuid.uuid4()), 'event_type': 'FINISH', 'station_code': 'ST1',
+                          'local_session_key': start['session_key'], 'good_qty': 3, 'defect_qty': 0, 'rework_qty': 0})
+    assert fin['status'] == 'PROVISIONAL' and 'GRANT_EXPIRED' in fin['reasons']

@@ -1,0 +1,9 @@
+[Desktop Entry]
+# Template (DEV proposal). Install only with the owner's go: copy to ~/Desktop of the kiosk user and
+# point Exec at the installed launcher. It never changes the production kiosk autostart.
+Type=Application
+Name=MESFlow Standby (khẩn cấp)
+Comment=Mở trang Standby trên chính máy này khi Main/mạng lỗi (sau khi bấm MESFlow Maintenance)
+Exec=/bin/bash %h/mesflow-standby/bin/standby-launcher.sh
+Terminal=false
+StartupNotify=false
