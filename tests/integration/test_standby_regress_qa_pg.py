@@ -18,7 +18,8 @@ import pytest
 
 try:
     from standby_qa_support import (API, BASE_URL, PIN, ROOT, StandbyError, _activate, _ev, _sessions,  # noqa: F401
-                                    admin, approve_all, approver, decide, drain_freeze, main_rows, node, preview)
+                                    _supports_second_path, admin, approve_all, approver, decide, drain_freeze,
+                                    main_rows, node, preview)
 except ImportError as exc:
     pytest.skip(str(exc), allow_module_level=True)
 
@@ -281,3 +282,52 @@ def test_r8_no_auto_failback_until_approved_receipt(node, db, approver):
     r = approver.post(f"{API}/admin/handbacks/{hb['handback_id']}/approve", json={'note': 'QA'}, timeout=15)
     assert r.status_code == 200, r.text
     assert svc.poll_handback(n['station'])['state'] == 'APPROVED' and svc.mode(n['station']) == 'NORMAL'
+
+
+# --- R9/R10: F5 second-path activation (contracts v1.2, 5a092f2) ------------------------------
+# Before v1.2 (49b7232) a single supervisor+PIN activated CONFIRMED on the node's own probe alone:
+# r9 fails there (activation succeeds) and r10 fails there (events are clean, no review reason).
+
+def test_r9_activation_without_second_path_fails_closed_on_node(node):
+    n, svc = node, node['svc']
+    assert svc.refresh_snapshot()['accepted'] is True
+    n['proxy'].main_down = True
+    assert getattr(svc.cfg, 'require_second_path', None) is True, 'F5: second-path check must default ON'
+    with pytest.raises(StandbyError) as exc:
+        _activate(n, second_path=None)
+    assert exc.value.code == 'SECOND_PATH_UNVERIFIED', exc.value.code
+    with pytest.raises(StandbyError) as exc:                      # unknown path value is not accepted either
+        svc.activate(station_code=n['station'], username='admin', pin=PIN, reason='QA: bogus second path',
+                     second_path='TRUST_ME', second_path_note='nope')
+    assert exc.value.code == 'SECOND_PATH_UNVERIFIED'
+    with pytest.raises(StandbyError):                             # nothing was activated: no write accepted
+        svc.record_event(_ev(n, 'START'))
+    act = _activate(n)                                            # with a recorded second path it works
+    assert (act['ownership'], act['mode']) == ('VERIFIED', 'CONFIRMED'), act
+
+
+def test_r10_activation_without_second_path_record_is_flagged_on_main(node, db, admin, approver):
+    """Defence in depth: a node with the check configured off (or an older node) still
+    activates, but Main must flag every event SECOND_PATH_UNVERIFIED -- never clean."""
+    require_decision_routes()
+    n, svc = node, node['svc']
+    assert _supports_second_path(svc), 'node has no second-path support (pre-v1.2)'
+    svc.cfg.require_second_path = False
+    assert svc.refresh_snapshot()['accepted'] is True
+    n['proxy'].main_down = True
+    _activate(n, second_path=None)
+    a, f = _start_finish(n)
+    svc.upload_all()
+    n['proxy'].main_down = False
+    ids = [a['event_id'], f['event_id']]
+    p = preview(approver, n, ids)
+    assert not set(ids) & set(p['clean']), p
+    assert set(ids) <= set(p['needs_review']), p
+    for e in p['events']:
+        assert 'SECOND_PATH_UNVERIFIED' in (e.get('review') or []), e
+    assert _sessions(db, n['employee_id']) == []                  # still nothing official
+    r = decide(admin, n, ids, p['manifest_sha256'])               # activator: four-eyes still applies
+    assert r.status_code == 403, r.text
+    r = decide(approver, n, ids, p['manifest_sha256'], note='QA: second path confirmed by phone after the fact')
+    assert r.status_code == 200, r.text
+    assert len(_sessions(db, n['employee_id'])) == 1

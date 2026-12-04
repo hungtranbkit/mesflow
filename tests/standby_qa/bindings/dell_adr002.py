@@ -23,6 +23,7 @@ Mapping to the abstract contract (deviations are reported, not hidden):
 """
 from __future__ import annotations
 
+import inspect
 import importlib.util
 import sys
 import uuid
@@ -192,7 +193,10 @@ class DellLocalStore:
             self.main.ready = True    # failure NOT verified: the node's own probe sees Main alive
         try:
             pin = ACTIVATORS.get(actor, (role, 'wrong-pin'))[1]
-            r = self._call(self.svc.activate, station_code=STATION, username=actor, pin=pin, reason=reason)
+            kw = {}
+            if 'second_path' in inspect.signature(self.svc.activate).parameters and checklist.get('second_path_confirmed'):
+                kw = {'second_path': 'OTHER_DEVICE', 'second_path_note': 'QA bound: second path confirmed'}
+            r = self._call(self.svc.activate, station_code=STATION, username=actor, pin=pin, reason=reason, **kw)
         finally:
             self.main.ready = prev
         return {'window_id': str(r['activation_id']), 'local_epoch': int(r['activation_id']),
