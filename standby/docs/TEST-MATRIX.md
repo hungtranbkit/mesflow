@@ -7,6 +7,15 @@ Rev.2 = staging-first + four-eyes + drain/freeze (ADR-002 rev.2). Figures in the
 - **Main:** the branch image (71.0.0.400 + `0064_local_standby`) on throwaway containers (`packaging/dev-main-stack.sh`), with a per-run signing seed. The flag is ON on one API; the second API on the same DB keeps the production defaults: flag unset, token enforcement, no legacy autobind.
 - **CI** (`compose.test.yml`): the flag is ON only on `mesflow-test-api-standby`. `mesflow-test-api` and `-strict` keep the real default (404).
 
+## 2026-12-04 (c): DEV baseline after the #83 merge (`ab309f2`)
+| Check | Result |
+| --- | --- |
+| Provenance | `ab309f2` tree = `e43842b` tree (`5a62e02f…`); 0 non-doc files changed since `120a8a3`; DEV image `sha256:35e51701…0b0980` (label `120a8a3`) kept, not rebuilt |
+| QA `dev_smoke.py` (#82 `1f4e631`, unmodified) `--identities`, 2 synthetic managers | **15/15**; JSON sha256 `459014d1…b37d` (#82 comment 7401833178) |
+| Exposure | listeners `127.0.0.1:18400/18401` only, Postgres unpublished, LAN IP unreachable, no tunnel/nginx route |
+| Package from the merge SHA (`28ea87f2…40aef1`, reproducible) in a systemd container | **22/22** (install, upgrade, kill -9 restart, one-shot recorded rollback, explicit target, schema refusal) |
+| Ledger | head 0064; APPLIED 252, DISCARDED 2, LOCAL_REJECTED 4; audit 26; no leftover archive schema; audit trigger present. Earlier rows lost to the old unguarded drill downgrade are kept in a backup and **not restored** (owner decision) |
+
 ## 2026-12-04 (b): QA §13 final findings fixed (I7, I8, I9, I5, F5 nit), code at `120a8a3`
 Dell, synthetic data only. Logs and screenshots: `/home/dell/workspace/task-artifacts/standby-20261204b/` (Dell host, not in git, no secrets).
 
