@@ -1,0 +1,12 @@
+# DEV ONLY - read-only health check of the user-level Local Standby node (see devtest_check.py).
+# Restarts only mesflow-standby-devtest when it is running but not answering. Never activates
+# Emergency, never writes to the node or Main; Main loss is logged only.
+[Unit]
+Description=DEV ONLY: health check for mesflow-standby-devtest (restart own unit only; never Emergency)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/mesflow-standby-devtest/bin/devtest_check.py node --unit mesflow-standby-devtest --port 8765 --main-port 18421
+TimeoutStartSec=60
+NoNewPrivileges=true
+UMask=0077

@@ -1,6 +1,60 @@
 # MESFlow project snapshot — 2026-12-04
 
-## Current handoff — Local Standby (ADR-002 rev.2 + F5), PR #83 integrated with main after #73 merge; release 71.0.0.401; NOT merged, NOT deployed to production (2026-12-04)
+## Current handoff — Local Standby (ADR-002 rev.2 + F5), #73/#83/#82 MERGED; final main `8fbc63a`; release 71.0.0.401; DEV final artifact recorded; laptop: audited 8fbc63a package INSTALLED user-level on the real kiosk laptop + DEV acceptance PASS (official root install pending owner); DEV self-start/recovery layer LIVE (user units + timers + persistent sbkiosk containers, drills D1-D6 PASS); NOT deployed to production
+- **DEV self-start / recovery, 2026-12-04 (task dt_a1e23c646a634fbb), branch `agent/claude/standby-devtest-recovery-20261204` (stacked on #85):** record `standby/docs/BENCH-SB-P0-09-20261204.md` §6, runbook RB-9, code `standby/packaging/devtest/` + `standby/tests/test_devtest_check.py` (10 tests; standby suite 82 passed).
+  - **Laptop:** node unit `Restart=always` + 3→60 s backoff, never gives up. `mesflow-standby-devtest-health.timer` (60 s) restarts only its own unit when the node is hung; GET only; Main loss is logged and never triggers Emergency.
+  - **Dell:**
+    - `sbkiosk-route.service` is now ENABLED, `Restart=always` with 5→120 s backoff.
+    - `sbkiosk-route-check.timer` (2 min) restarts only the route, and only when Main is ready locally and the laptop answers.
+    - The sbkiosk containers are `unless-stopped` on network `sbkiosk-net` (10.254.218.0/28); the API reaches PG by name (the old bridge IP was not reboot-safe). Env files `~/.cache/mesflow-standby-dev/sbkiosk/*.env` (0600).
+  - **Boot:** covered by the existing linger on both machines (unchanged) plus docker enabled. No real reboot was tested. Root install is NOT needed for boot coverage.
+  - **Drills** (only own units/containers): node kill -9 2.6 s; node hang → timer restart 177 s; route kill -9 5.1 s; route hang → check restart 203 s; Main stopped → node NORMAL, 409 on writes, HOLD, container stays stopped, snapshot resumes 145 s after start; PG/API crash → policy restart (API 10.2 s). Journal digest `9eb8d11c` / 977 events unchanged; no activation. Evidence `task-artifacts/standby-20261204g/`.
+  - **Gotcha:** `docker kill` is a manual stop for restart policies, so use an in-container exit to simulate a crash.
+  - **Remaining:** physical reboot/power/unplug and the real USB scanner need an on-site window; a new Emergency drill needs a new DEV grant; Docker daemon restart is untested (shared host).
+- **Kiosk laptop install, 2026-12-04 (task dt_5e163a9b294d4784, owner: "cài đi"):** details in `standby/docs/BENCH-SB-P0-09-20261204.md` §5.
+  - **What is installed:** the audited package `b277f71d` (`8fbc63a`) at **user level** under the kiosk account: `~/mesflow-standby-devtest/`, unit `mesflow-standby-devtest.service` (enabled, active), URL `http://127.0.0.1:8765/`, loopback only.
+  - **DEV Main:** dedicated `sbkiosk` on Dell (127.0.0.1:18421, final image). The laptop reaches it through Dell user unit `sbkiosk-route.service` (ssh -R, started, not enabled). The `sbkiosk` containers have no restart policy.
+  - **Acceptance on the laptop:** 19/19 + 23/23. Covered: install/health/UI, NORMAL no writes, test-Main outage, F5, synthetic QR rules, p95 15.6 / p99 20.7 ms, kill -9 mid-burst with 0 ACK lost, browser 4/4, drain/freeze/staging/four eyes (activator ≠ manager A ≠ manager B)/handback → NORMAL. Evidence: Dell `task-artifacts/standby-20261204f/`.
+  - **Not done:**
+    - Official root/systemd install: the permission policy refused sudo with the stored password; the owner command is in §5.
+    - Real scanner: needs an on-site window, because its input goes to the live kiosk Firefox.
+    - Camera: N/A (none fitted).
+    - Reboot, power and unplug tests.
+  - Untouched: production kiosk Firefox, the other lane's units, ESP, sudo/linger, production Main.
+- **SB-P0-09 laptop bench, 2026-12-04 (task dt_3af1493e5de34613), branch `agent/claude/standby-laptop-bench-20261204` (stacked on #84):** report `standby/docs/BENCH-SB-P0-09-20261204.md`.
+  - **Real laptop: read-only preflight only, nothing installed.** Reached over the existing tailnet SSH key; no password and no sudo used. Host details went to the owner, not into Git.
+    - It is **serving production**: Firefox kiosk on the prod URL, ESP attached, another lane's shadow/prod-candidate stack with a failover-watch timer, and a `pg_restore` running.
+    - No camera; the scanner is not identified.
+    - QA §7 S-1..S-4 are open (E-P0-0 not met): 253 dump/SQL files, no LUKS, autologin user in sudo/lxd.
+    - Physical items (camera, USB scanner, AC/battery pull, real reboot, `hdparm -W`) are **BLOCKED**. They need a spare laptop or an owner maintenance window, E-P0-0 remediation, an approved root session, and a person on site; the steps are listed in §4 of the report.
+  - **SIMULATED on Dell (final package `b277f71d`, final image, throwaway DEV Main `sbbench`):**
+    - new `standby/e2e/bench_sysd.py` (real systemd in an Ubuntu 24.04 container): **37/37**;
+    - `e2e_dev.py` **49/49**; `ui_kiosk.spec.js` **19/19**; node tests 72/72;
+    - write latency p50 2.3 / p95 3.1 / p99 4.0 ms; RSS 46 MB;
+    - real ENOSPC on a 16 MB tmpfs → 507 `JOURNAL_READ_ONLY`, no ACK lost;
+    - kill -9 mid-burst → 2,400 ACKed, none lost.
+  - **New:** `install-dev.sh --uninstall [--purge-data]`. The default keeps journal/backups/config; purge refuses while any event is not APPLIED/DISCARDED/RECORDED. Runbook RB-8 updated.
+  - **Observation:** if `ExecStartPre=verify` fails, the unit retries every 3 s forever (no StartLimit). Left as is; owner decision.
+- **DEV final artifact, 2026-12-04 (task dt_96ded435d52047cd), main `8fbc63a64ad9bada14f91aa18eb6f4ba6439055a` (#82 merge):**
+  - **Runtime identical, retained (no swap, no downtime):** `120a8a3..8fbc63a` changes only `tests/` and `*.md`; git tree hashes of every runtime-image input (`app`, `VERSION.txt`, `requirements.txt`, `Dockerfile`, `scripts/docker-entrypoint.sh`, `scripts/cleanup-logs.sh`) and of `standby/{mesflow_standby,web,packaging}` are equal.
+  - **Final image built from a `git archive` of `8fbc63a`:** `mesflow-app:71.0.0.401-dev-8fbc63a`, id `sha256:de539cbaa66a60f4992c6a2fff441694a4795a55acb05a663237561351047c40`, revision label `8fbc63a…`, version label `71.0.0.401`. All 13 rootfs layer diffIDs equal the running image `sha256:35e51701…` (`-dev-120a8a3`); only the label differs. Local image only, no registry push.
+  - **Final laptop package:** `mesflow-standby-0.1.0-dev-8fbc63a64a.tar.gz`, sha256 `b277f71dc8e285b93d765b153d55f5ccf52120f4e921ba2f3574656296f30c61` (built twice, identical). Content equals the `ab309f2446` package except BUILD_INFO/SHA256SUMS, so the 22/22 systemd qualification carries over.
+  - **Live `sbdev401`:** still running `sha256:35e51701…`, restart count 0. QA `dev_smoke.py` from main (blob `4e01da81…`, same as `1f4e631`) with `--identities`: 15/15, JSON sha256 `459014d1…b37d`. `dev_acceptance.py`: 13/13. Listeners are only `127.0.0.1:18400/18401`; LAN IP returns 000; no tunnel/nginx reference. Ledger identical before/after (`d4a5312c…`): APPLIED 252, DISCARDED 2, LOCAL_REJECTED 4, audit 26, nodes 7. The extra node since the previous record is `pkgvm-72c3bf`, created by the 11:56 package check.
+  - **Main CI:** run 47276692174 on `8fbc63a`: attempt 1 failed only on the flaky WebKit `app-support-widget.spec.js:61` back-to-top test (same tree and spec green on `ab309f2` run 47269869574 and on `a18ad8a`); attempt 2 (failed job re-run) **success**: standby-node 72, unit 603/1272, behaviour 45, integration 798, Playwright 624. Follow-up: de-flake that WebKit test (out of scope).
+  - **Evidence:** `/home/dell/workspace/task-artifacts/standby-20261204d/` (`DEPLOYMENT_RECORD.md`, `SHA256SUMS`).
+- **DEV baseline, 2026-12-04 (task dt_36bb031519e5429c):**
+  - **Provenance:** merge `ab309f244681fe11b37cd65197b09d955e519c9b` has the same tree as the tested head `e43842b` (`5a62e02f…`); code is unchanged since `120a8a3` (docs only).
+  - **DEV image:** `mesflow-app:71.0.0.401-dev-120a8a3`, id `sha256:35e517018f93dba5ea8a5acb9485ab74acf7a6d0ed87f3fc67e1a3f31a2b0980`, revision label `120a8a3…`. Not rebuilt.
+  - **Laptop package from the merge SHA:** `mesflow-standby-0.1.0-dev-ab309f2446.tar.gz`, sha256 `28ea87f2fc0b2345dbed61ca210acaf6b781d0bf654bd15a7e88b44cbc40aef1` (reproducible). Install/upgrade/rollback in an Ubuntu 24.04 systemd container: 22/22.
+  - **DEV stack `sbdev401`** (Dell only): flag ON `127.0.0.1:18401`, flag OFF `127.0.0.1:18400`, strict auth (no test auto-login, no legacy kiosk flags). Not published on the LAN; no tunnel route. Shared dev.mesflow.net untouched.
+  - **QA smoke:** QA's `tests/standby_qa/dev_smoke.py` (#82 `1f4e631`) with `--identities` and two synthetic managers: 15/15. Sanitized JSON sha256 `459014d1…b37d`, posted on #82 comment 7401833178. Credentials are in `~/.cache/mesflow-standby-dev/sbdev401/` (0600), never in outputs.
+  - **Known DEV ledger loss:** the drill runs on `531b04f`/`6947be4` used the old unguarded 0064 downgrade and wiped earlier DEV standby rows (I7, since fixed). They are kept in `task-artifacts/standby-20261204/dev-backup/sbdev401-before-6947be4.dump` (0600, sha256 `05f518d6…`, 129 import events). **Not restored**; restoring needs an owner decision (RB-8 or a scratch DB). Second backup: `standby-20261204b/dev-backup/sbdev401-before-120a8a3.dump` (`d780b663…`).
+  - **Remaining, production only (all need people):**
+    - owner accepts the self-attested second path (F5 level 1) or orders SB-P1-10;
+    - laptop bench on the real Web Kiosk laptop (SB-P0-09, QA §12: systemd, camera/USB scanner, real ENOSPC, power loss, battery);
+    - SB-P0-10: deploy `.401` by digest with the flag OFF, after an owner go (build once from `main`; `.401` has so far been built only as DEV images);
+    - F6: someone with production rights verifies the compat tokenless flags;
+    - turning the flag ON anywhere in production is a separate decision.
 - **2026-12-04 (b), QA §13 final (#83 comment 7399522808) fixed (task dt_18c599edc50f4b1c):**
   - **I7:** `0064.downgrade` locks the 8 tables and REFUSES if any row exists; empty → drop. `MESFLOW_STANDBY_DOWNGRADE=archive` moves to `standby_archive_<UTC>` (verified); `standby/packaging/restore-standby-archive.sql` restores. Preferred rollback = keep 0064 + flag OFF; the `.400` image cannot boot on a 0064 DB. Tests: `tests/integration/test_standby_migration_guard_pg.py`.
   - **I9:** `scripts/test/standby-node-tests.sh` (no skips allowed) runs in `run-all.sh` and as parallel CI job `standby-node`; full job timeout 60 min.

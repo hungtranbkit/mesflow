@@ -8,6 +8,8 @@
 #   never "the second newest directory". The record is consumed by a successful rollback, so running
 #   --rollback twice refuses instead of rolling forward again. It refuses when the journal schema is
 #   newer than the target release supports (QA #82 I8).
+# Uninstall: sudo ./install-dev.sh --uninstall [--purge-data]   (default keeps journal/backups/config;
+#   --purge-data refuses while any journal event is not settled on Main)
 set -euo pipefail
 PREFIX=/opt/mesflow-standby; RELEASES=$PREFIX-releases; ETC=/etc/mesflow-standby
 DATA=/var/lib/mesflow-standby; BACKUP=/var/backups/mesflow-standby
@@ -31,6 +33,40 @@ PY
 release_schema() {   # newest journal schema a release understands
   PYTHONPATH="$1" python3 -c 'from mesflow_standby import journal; print(journal.SCHEMA_VERSION)'
 }
+unsettled_events() {   # events Main has not settled (anything but APPLIED/DISCARDED/RECORDED)
+  python3 - "$DATA/standby.sqlite3" <<'PY'
+import sqlite3, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+if not p.exists():
+    print(0); raise SystemExit
+c = sqlite3.connect(f'file:{p}?mode=ro', uri=True)
+print(c.execute("SELECT count(*) FROM events WHERE sync_state NOT IN ('APPLIED','DISCARDED','RECORDED')").fetchone()[0])
+PY
+}
+if [ "${1:-}" = --uninstall ]; then
+  # Default keeps the journal, backups and config (an unsynced Emergency journal is the only copy).
+  # --purge-data also deletes them and the system user, and refuses while any event is unsettled.
+  purge=${2:-}
+  [ -z "$purge" ] || [ "$purge" = --purge-data ] || { echo "usage: $0 --uninstall [--purge-data]"; exit 1; }
+  if [ "$purge" = --purge-data ]; then
+    left=$(unsettled_events)
+    [ "$left" = 0 ] || { echo "refusing to purge: $left journal event(s) not settled on Main (APPLIED/DISCARDED/RECORDED)"; exit 1; }
+  fi
+  if systemctl is-active --quiet mesflow-standby && [ -e "$PREFIX" ]; then
+    sudo -u mesflow-standby env MESFLOW_STANDBY_CONFIG=$ETC/config.json PYTHONPATH=$PREFIX python3 -m mesflow_standby backup || true
+  fi
+  systemctl disable --now mesflow-standby 2>/dev/null || true
+  rm -f /etc/systemd/system/mesflow-standby.service; systemctl daemon-reload; systemctl reset-failed mesflow-standby 2>/dev/null || true
+  rm -f "$PREFIX"; rm -rf "$RELEASES"
+  if [ "$purge" = --purge-data ]; then
+    rm -rf "$DATA" "$BACKUP" "$ETC"; userdel mesflow-standby 2>/dev/null || true
+    echo "uninstalled and purged (journal, backups, config, user)"
+  else
+    echo "uninstalled; kept $DATA, $BACKUP, $ETC and user mesflow-standby (purge: $0 --uninstall --purge-data)"
+  fi
+  exit 0
+fi
 if [ "${1:-}" = --rollback ]; then
   current=$(basename "$(readlink -f "$PREFIX")")
   target=${2:-}

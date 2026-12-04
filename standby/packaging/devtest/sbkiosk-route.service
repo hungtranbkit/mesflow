@@ -1,0 +1,21 @@
+# DEV ONLY (runs on Dell as a user unit; linger is on, so it starts at boot without a login).
+# Private route: laptop loopback:18421 -> Dell loopback:18421 (synthetic sbkiosk DEV Main) over the
+# tailnet SSH alias `kiosk`. Remote side binds 127.0.0.1 only; no public tunnel.
+# A user unit cannot order against the system network-online.target, so it relies on the bounded
+# backoff: 5 s doubling to 120 s, never giving up. ExitOnForwardFailure makes a still-bound stale
+# remote listener a visible failure (retried); sbkiosk-route-check.timer flushes such a listener.
+[Unit]
+Description=DEV ONLY: private route kiosk laptop loopback:18421 -> Dell loopback:18421 (sbkiosk DEV Main, synthetic) over tailnet SSH
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none -R 127.0.0.1:18421:127.0.0.1:18421 kiosk
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=120
+# a hung (stopped) ssh must die fast so the laptop sshd frees the remote listener
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

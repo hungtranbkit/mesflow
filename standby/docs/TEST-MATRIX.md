@@ -7,6 +7,38 @@ Rev.2 = staging-first + four-eyes + drain/freeze (ADR-002 rev.2). Figures in the
 - **Main:** the branch image (71.0.0.400 + `0064_local_standby`) on throwaway containers (`packaging/dev-main-stack.sh`), with a per-run signing seed. The flag is ON on one API; the second API on the same DB keeps the production defaults: flag unset, token enforcement, no legacy autobind.
 - **CI** (`compose.test.yml`): the flag is ON only on `mesflow-test-api-standby`. `mesflow-test-api` and `-strict` keep the real default (404).
 
+## 2026-12-04 (e): SB-P0-09 laptop bench: physical BLOCKED, simulated on Dell (`BENCH-SB-P0-09-20261204.md`)
+
+| Check | Where | Result |
+|---|---|---|
+| Real Web Kiosk laptop preflight (read-only: HW/OS/systemd/battery/camera/USB/HID/ports/services) | real laptop, SSH read-only | done: **in production use**, no camera, S-1..S-4 open, so nothing installed |
+| `e2e/bench_sysd.py`: package `b277f71d` under systemd vs DEV Main `sbbench` (final image) | Dell, Ubuntu 24.04 container | **37/37** (SIMULATED) |
+| `e2e/e2e_dev.py` vs `sbbench` | Dell | **49/49** (SIMULATED) |
+| `e2e/ui_kiosk.spec.js` | Dell, Playwright image | **19/19** (SIMULATED HID typing) |
+| Latency, 600 events | Dell container | p50 2.3 / p95 3.1 / p99 4.0 ms (not the laptop CPU) |
+| Camera, USB scanner, AC/battery pull, reboot, `hdparm -W` | real laptop | **BLOCKED** (owner: spare laptop or maintenance window, E-P0-0, root, person on site) |
+
+## 2026-12-04 (d): DEV final artifact at final main `8fbc63a` (#73/#83/#82 merged)
+
+| Check | Result |
+|---|---|
+| Runtime inputs `120a8a3..8fbc63a` (app, VERSION, requirements, Dockerfile, entrypoint, standby code/web/packaging) | identical git trees; only tests and docs changed |
+| Final image `mesflow-app:71.0.0.401-dev-8fbc63a` `sha256:de539cba…` (revision label `8fbc63a`) | 13/13 rootfs layers equal the running `sha256:35e51701…`; runtime kept, no swap |
+| Package `mesflow-standby-0.1.0-dev-8fbc63a64a.tar.gz` `b277f71d…` | reproducible; equals the `ab309f2446` package apart from BUILD_INFO |
+| QA `dev_smoke.py --identities` (two synthetic managers) | 15/15, JSON `459014d1…` |
+| `dev_acceptance.py` | 13/13 |
+| Ledger before/after | unchanged (252/2/4, audit 26, nodes 7) |
+| Main CI 47276692174 | attempt 1: 1 flaky WebKit support-widget test; attempt 2: success |
+
+## 2026-12-04 (c): DEV baseline after the #83 merge (`ab309f2`)
+| Check | Result |
+| --- | --- |
+| Provenance | `ab309f2` tree = `e43842b` tree (`5a62e02f…`); 0 non-doc files changed since `120a8a3`; DEV image `sha256:35e51701…0b0980` (label `120a8a3`) kept, not rebuilt |
+| QA `dev_smoke.py` (#82 `1f4e631`, unmodified) `--identities`, 2 synthetic managers | **15/15**; JSON sha256 `459014d1…b37d` (#82 comment 7401833178) |
+| Exposure | listeners `127.0.0.1:18400/18401` only, Postgres unpublished, LAN IP unreachable, no tunnel/nginx route |
+| Package from the merge SHA (`28ea87f2…40aef1`, reproducible) in a systemd container | **22/22** (install, upgrade, kill -9 restart, one-shot recorded rollback, explicit target, schema refusal) |
+| Ledger | head 0064; APPLIED 252, DISCARDED 2, LOCAL_REJECTED 4; audit 26; no leftover archive schema; audit trigger present. Earlier rows lost to the old unguarded drill downgrade are kept in a backup and **not restored** (owner decision) |
+
 ## 2026-12-04 (b): QA §13 final findings fixed (I7, I8, I9, I5, F5 nit), code at `120a8a3`
 Dell, synthetic data only. Logs and screenshots: `/home/dell/workspace/task-artifacts/standby-20261204b/` (Dell host, not in git, no secrets).
 
@@ -94,6 +126,7 @@ Dell, synthetic data only. Logs and screenshots: `/home/dell/workspace/task-arti
 | 16 | DB failure and Main crash | E2E: DB paused → probe not ready; API stopped → activation |
 | 17 | 72 h capacity | 86,400 events (10 stations × 120/h × 72 h), all CONFIRMED_LOCAL. p50 **1.32 ms**, p99 **44.9 ms**; last hour p50 1.14 / p99 8.5 ms. DB **88 MB**, chain verify **7.6 s**, backup **2.0 s**. One **5.6 s** max outlier while a parallel Docker test run hit the same disk. |
 | 18 | Systemd service | hardened unit, `ExecStartPre` verify, SIGTERM clean stop (test; was a deadlock, fixed) |
+| 19 | DEV self-start / recovery (real laptop + Dell, user units) | node kill -9 2.6 s, node hang → health-timer restart 177 s, route kill -9 5.1 s, route hang → route-check restart 203 s, Main stopped → NORMAL + 409 + HOLD + no auto-start, PG/API crash → restart policy; journal unchanged (BENCH §6; `tests/test_devtest_check.py`). Reboot not physically tested |
 
 ## Not verified (honest gaps)
 - Real laptop (Ubuntu 26.04, i3-7100U, SATA SSD): install, battery runtime, Firefox snap kiosk on loopback, real camera and real USB scanner. Needs the owner's go and access (SB-P0-09).
@@ -102,3 +135,4 @@ Dell, synthetic data only. Logs and screenshots: `/home/dell/workspace/task-arti
 - Main import/apply throughput at 72 h scale: E2E measured 125 events, one batch of 122 applied (SB-P1-08).
 - Unmodified QA #82 e2e expects rev.1 semantics; QA must rebind (diff shared on #82) before its CI is green on rev.2.
 - Chain verify grows linearly: 7.6 s at 86k events, run at start (twice: `ExecStartPre` + open). Acceptable for MVP; checkpointed verification is a P1 option.
+- DEV bench reboot / power loss / Docker daemon restart: not physically tested; boot relies on existing linger + `unless-stopped` (BENCH §6).
