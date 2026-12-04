@@ -85,7 +85,12 @@ def test_i9_ci_gate_runs_node_package_tests():
 
 
 def test_i9_ci_job_timeout_fits_full_suite():
-    wf = (ROOT / '.github' / 'workflows' / 'postgres-docker-tests.yml').read_text()
+    wf_path = ROOT / '.github' / 'workflows' / 'postgres-docker-tests.yml'
+    if not wf_path.is_file():
+        # Dockerfile.test does not COPY .github: this test runs from a checkout (local / runner), where
+        # it is required; inside the tests image it cannot see the workflow at all.
+        pytest.skip('EXPLAINED: .github is not copied into the tests image; checked from a real checkout')
+    wf = wf_path.read_text()
     mins = [int(m) for m in re.findall(r'timeout-minutes:\s*(\d+)', wf)]
     assert mins, 'no timeout-minutes in postgres-docker-tests.yml'
     # observed: Python/PG ~33-40 min + Playwright ~17.5 min on a slow hosted runner (run 47249497424)
@@ -131,11 +136,12 @@ exit 0
 ''')
     _shim(bin_, 'curl', 'echo \'{"status":"ready","version":"qa","migration_head":"qa"}\'\n')
     script = STANDBY / 'packaging' / 'dev-main-stack.sh'
-    env = {'PATH': f'{bin_}:/usr/bin:/bin', 'HOME': str(tmp_path), 'STANDBY_DEV_STATE': str(tmp_path / 'state'),
+    env = {'PATH': f'{bin_}:{Path(sys.executable).parent}:/usr/local/bin:/usr/bin:/bin', 'HOME': str(tmp_path), 'STANDBY_DEV_STATE': str(tmp_path / 'state'),
            'PORT_ON': '18401', 'PORT_OFF': '18400'}
     r = subprocess.run(['bash', str(script), 'up', 'qadev', 'qa-image:test'], env=env, capture_output=True,
                        text=True, timeout=120)
-    runs = [line.split('\0') for line in log.read_text().splitlines() if line.startswith('run\0')]
+    text = log.read_text() if log.exists() else ''
+    runs = [line.split('\0') for line in text.splitlines() if line.startswith('run\0')]
     return r, runs
 
 
@@ -156,15 +162,23 @@ def test_i5_dev_stack_has_no_auto_login_and_loopback_ports(tmp_path):
 
 # --- DEV smoke tool safety (tests/standby_qa/dev_smoke.py) --------------------------------------
 
+def _dev_smoke():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('qa_dev_smoke', ROOT / 'tests' / 'standby_qa' / 'dev_smoke.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 @pytest.mark.parametrize('url', ['http://8.8.8.8:8080', 'https://dev.mesflow.net', 'http://example.com',
                                  'ftp://127.0.0.1', 'http://mesflow.net.127.0.0.1.nip.io'])
 def test_dev_smoke_refuses_non_private_targets(url):
-    from tests.standby_qa import dev_smoke
+    dev_smoke = _dev_smoke()
     with pytest.raises(SystemExit):
         dev_smoke._guard(url)
 
 
 @pytest.mark.parametrize('url', ['http://127.0.0.1:18401', 'http://localhost:18400', 'http://10.0.0.5:8080'])
 def test_dev_smoke_accepts_loopback_and_private(url):
-    from tests.standby_qa import dev_smoke
+    dev_smoke = _dev_smoke()
     assert dev_smoke._guard(url) == url
