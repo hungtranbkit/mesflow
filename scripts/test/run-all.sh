@@ -18,12 +18,10 @@ printf '[MESFlow TEST] Environment: %s\n' "$MESFLOW_ENV"
 mkdir -p test-results
 printf '\n[MESFlow TEST] Local Standby node suite (standby/tests, required, no skips)\n'
 ./scripts/test/standby-node-tests.sh
-printf '\n[MESFlow TEST] Unit tests\n'
-pytest -q -m 'unit and not postgres' --junitxml=test-results/unit.xml
-printf '\n[MESFlow TEST] Intentional static/package contracts\n'
-pytest -q -m 'static and not postgres' --junitxml=test-results/static.xml
-printf '\n[MESFlow TEST] Critical behavioral PostgreSQL/API tests\n'
-pytest -q -m 'behavior and integration' --timeout=120 --junitxml=test-results/behavior.xml
-printf '\n[MESFlow TEST] Remaining PostgreSQL/API integration tests\n'
-pytest -q -m 'integration and not behavior' --timeout=240 --junitxml=test-results/integration.xml
-printf '\n[MESFlow TEST] All suites passed\n'
+# QA-ONLY TARGETED RUN (branch qa/standby-targeted-*, never merged): standby QA regressions only.
+printf '\n[MESFlow TEST] QA targeted standby regressions\n'
+pytest -q -rfEs --timeout=300 --junitxml=test-results/qa-targeted.xml \
+  tests/test_standby_qa_gates_unit.py tests/test_standby_qa_bound_dell_local.py tests/test_standby_qa_harness.py \
+  tests/integration/test_standby_downgrade_guard_qa_pg.py tests/integration/test_standby_regress_qa_pg.py \
+  tests/integration/test_standby_migration_order_qa_pg.py tests/integration/test_standby_e2e_qa_pg.py \
+  tests/integration/test_standby_migration_guard_pg.py

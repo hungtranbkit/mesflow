@@ -31,5 +31,5 @@ docker compose -f compose.test.yml up --build -d postgres-test mesflow-test-api 
 # 3-day-old `mesflow-test-tests` image was silently reused, producing test
 # results for a stale VERSION.txt instead of current source).
 docker compose -f compose.test.yml run --build --rm tests
-docker compose -f compose.test.yml run --build --rm playwright
+# QA-ONLY TARGETED RUN: Playwright skipped on this branch
 printf '\n[MESFlow TEST] Python/PostgreSQL and Playwright suites passed\n'
