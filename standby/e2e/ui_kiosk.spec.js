@@ -21,6 +21,8 @@ const check = (n, ok, d = '') => { results.push({ name: n, ok: !!ok, detail: d }
   await page.fill('#activateForm [name=username]', 'totruong');
   await page.fill('#activateForm [name=pin]', 'wrong-pin');
   await page.fill('#activateForm [name=reason]', 'Main không phản hồi (diễn tập DEV)');
+  await page.selectOption('#activateForm [name=second_path]', 'PHONE_4G');
+  await page.fill('#activateForm [name=second_path_note]', '4G cũng không mở được Main');
   await page.check('#activateForm [name=confirmed]');
   await page.click('#activateForm button[type=submit]');
   await page.waitForFunction(() => document.getElementById('toast').textContent.includes('Sai PIN'));

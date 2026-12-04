@@ -45,7 +45,7 @@ def test_opid_label_and_bare_employee_number_resolve(active):
 def test_revoked_employee_refused(make_service):
     s = make_service()
     s.accept_snapshot(make_snapshot(revocations={'employee_ids': [1], 'activators': [], 'key_ids': []}))
-    s.activate(station_code='ST1', username='totruong', pin='12345678', reason='Main sập')
+    s.activate(station_code='ST1', username='totruong', pin='12345678', reason='Main sập', second_path='ADMIN_CONFIRMED', second_path_note='IT xác nhận')
     assert s.record_event(ev())['reasons'] == ['EMPLOYEE_REVOKED']
 
 

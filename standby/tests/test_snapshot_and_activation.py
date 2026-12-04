@@ -67,7 +67,8 @@ def test_normal_mode_takes_no_floor_writes(svc):
 
 
 def _activate(svc, **kw):
-    args = dict(station_code='ST1', username='totruong', pin='12345678', reason='Main không phản hồi')
+    args = dict(station_code='ST1', username='totruong', pin='12345678', reason='Main không phản hồi',
+                second_path='PHONE_4G', second_path_note='4G cũng lỗi')
     args.update(kw)
     return svc.activate(**args)
 
@@ -142,3 +143,34 @@ def test_snapshot_stored_without_raw_qr(svc):
     raw = svc.journal.latest_snapshot()['doc']
     assert 'WF|EMP|' not in raw and 'WF|OP|' not in raw
     assert json.loads(raw)['node_id'] == NODE
+
+
+# ------------------------------------------------ F5: second path, fail closed by default
+@pytest.mark.parametrize('kw', [dict(second_path=None, second_path_note=''),
+                                dict(second_path='PHONE_4G', second_path_note=''),
+                                dict(second_path='GUESS', second_path_note='trust me'),
+                                dict(second_path='', second_path_note='4G cũng lỗi')])
+def test_f5_activation_needs_a_recorded_second_path(svc, kw):
+    assert svc.cfg.require_second_path is True                    # default ON
+    with pytest.raises(StandbyError) as e:
+        _activate(svc, **kw)
+    assert e.value.code == 'SECOND_PATH_UNVERIFIED' and e.value.http == 409
+    assert svc.mode('ST1') == 'NORMAL'
+    assert svc.journal.q1('SELECT COUNT(*) AS n FROM activations')['n'] == 0     # nothing written
+
+
+def test_f5_second_path_is_recorded_and_sent_to_main(svc):
+    out = _activate(svc, second_path='other_device', second_path_note='máy phòng QC cũng lỗi')
+    assert out['main_probe']['second_path'] == {'path': 'OTHER_DEVICE', 'note': 'máy phòng QC cũng lỗi'}
+    svc.record_event(ev())
+    ev_row = svc.journal.q1('SELECT * FROM events ORDER BY seq LIMIT 1')
+    item = svc._import_item(ev_row)
+    assert item['activation']['main_probe']['second_path']['path'] == 'OTHER_DEVICE'
+
+
+def test_f5_can_only_be_disabled_by_explicit_config(tmp_path, monkeypatch):
+    from mesflow_standby import config
+    monkeypatch.setenv('MESFLOW_STANDBY_REQUIRE_SECOND_PATH', '0')
+    assert config.load(None).require_second_path is False
+    monkeypatch.delenv('MESFLOW_STANDBY_REQUIRE_SECOND_PATH')
+    assert config.load(None).require_second_path is True

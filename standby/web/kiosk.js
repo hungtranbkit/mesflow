@@ -159,11 +159,11 @@
   $('activateForm').onsubmit = async (e) => {
     e.preventDefault(); const f = new FormData(e.target);
     try {
-      const r = await api('/standby/v1/emergency/activate', { station_code: st.station, username: f.get('username'), pin: f.get('pin'), reason: f.get('reason'), partition_override: f.get('partition_override') === 'on' });
+      const r = await api('/standby/v1/emergency/activate', { station_code: st.station, username: f.get('username'), pin: f.get('pin'), reason: f.get('reason'), partition_override: f.get('partition_override') === 'on', second_path: f.get('second_path'), second_path_note: f.get('second_path_note') });
       toast('Đã kích hoạt khẩn cấp trạm ' + r.station_code + (r.ownership === 'VERIFIED' ? '' : ' — chưa xác minh quyền trạm: mọi giao dịch là TẠM'));
       e.target.reset(); refreshStatus();
     } catch (err) {
-      toast({ MAIN_REACHABLE: 'Main vẫn hoạt động — không kích hoạt. Dùng kiosk chính.', PIN_INVALID: 'Sai PIN', ACTIVATOR_LOCKED: 'Khóa 15 phút do sai PIN nhiều lần', ACTIVATOR_NOT_AUTHORISED: 'Tài khoản không có quyền kích hoạt', ALREADY_ACTIVE: 'Trạm này đã ở chế độ khẩn cấp', SNAPSHOT_EXPIRED: 'Dữ liệu đã hết hạn — dùng phiếu giấy', OVERRIDE_REQUIRES_ADMIN: 'Chỉ admin được kích hoạt khi Main còn trả lời' }[err.code] || ('Không kích hoạt được: ' + err.code));
+      toast({ MAIN_REACHABLE: 'Main vẫn hoạt động — không kích hoạt. Dùng kiosk chính.', PIN_INVALID: 'Sai PIN', ACTIVATOR_LOCKED: 'Khóa 15 phút do sai PIN nhiều lần', ACTIVATOR_NOT_AUTHORISED: 'Tài khoản không có quyền kích hoạt', ALREADY_ACTIVE: 'Trạm này đã ở chế độ khẩn cấp', SECOND_PATH_UNVERIFIED: 'Cần kiểm tra Main bằng đường thứ hai (4G/máy khác/admin) và ghi kết quả', SNAPSHOT_EXPIRED: 'Dữ liệu đã hết hạn — dùng phiếu giấy', OVERRIDE_REQUIRES_ADMIN: 'Chỉ admin được kích hoạt khi Main còn trả lời' }[err.code] || ('Không kích hoạt được: ' + err.code));
     }
   };
   ['drainForm', 'freezeForm'].forEach(id => { $(id).onsubmit = async (e) => {

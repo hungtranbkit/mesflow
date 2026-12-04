@@ -47,7 +47,8 @@ def main():
     assert svc.accept_snapshot(make_snapshot(employees=employees, operations=ops, grants=grants, open_sessions=[],
                                              soft_h=96, hard_h=96))['accepted']
     for s in range(a.stations):
-        svc.activate(station_code=f'ST{s}', username='totruong', pin='12345678', reason='capacity drill 72h')
+        svc.activate(station_code=f'ST{s}', username='totruong', pin='12345678', reason='capacity drill 72h',
+                     second_path='ADMIN_CONFIRMED', second_path_note='capacity drill')
     total = a.stations * a.rate * a.hours
     step = 3600.0 / (a.rate * a.stations)
     open_by_worker: dict[int, str] = {}

@@ -220,13 +220,23 @@ class StandbyService:
         self._authorise(self.snapshot(), username, pin)
         return {'station_code': station_code, **self.journal.force_freeze(station_code, username, reason)}
 
+    SECOND_PATHS = ('PHONE_4G', 'OTHER_DEVICE', 'ADMIN_CONFIRMED')
+
     def activate(self, *, station_code: str, username: str, pin: str, reason: str,
-                 partition_override: bool = False) -> dict:
+                 partition_override: bool = False, second_path: str | None = None,
+                 second_path_note: str = '') -> dict:
         username = str(username or '').strip().lower()
         station_code = str(station_code or '').strip()
         reason = str(reason or '').strip()
         if not station_code or not username or len(reason) < 5:
             raise StandbyError('ACTIVATION_FIELDS_REQUIRED', 400, 'station_code, username, pin, reason (>=5 chars)')
+        second_path = str(second_path or '').strip().upper()
+        second_path_note = str(second_path_note or '').strip()[:300]
+        if self.cfg.require_second_path and (second_path not in self.SECOND_PATHS or len(second_path_note) < 3):
+            # F5: this node's own probe is not proof (a local NIC/WAN fault looks the same). Fail closed.
+            raise StandbyError('SECOND_PATH_UNVERIFIED', 409,
+                               'record how Main was checked from a second path: second_path in '
+                               f'{list(self.SECOND_PATHS)} + second_path_note (>=3 chars)')
         if self.journal.read_only_reason:
             raise StandbyError('JOURNAL_READ_ONLY', 503, self.journal.read_only_reason)
         snap = self.snapshot()
@@ -236,6 +246,8 @@ class StandbyService:
         if self.journal.open_activation(station_code):
             raise StandbyError('ALREADY_ACTIVE', 409, 'one writer per station: this station is already in EMERGENCY')
         probe = self.probe_main()
+        probe['second_path'] = ({'path': second_path, 'note': second_path_note} if second_path
+                                else {'path': 'NOT_REQUIRED_BY_CONFIG'})
         mode = 'CONFIRMED'
         if probe.get('ready'):
             if not partition_override:

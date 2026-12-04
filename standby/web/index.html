@@ -29,6 +29,14 @@
         <label>Tài khoản <input name="username" required></label>
         <label>Mã PIN standby <input name="pin" type="password" required minlength="8"></label>
         <label>Lý do <input name="reason" required minlength="5" placeholder="VD: Main không phản hồi, đã báo IT lúc 08:10"></label>
+        <label>Đã kiểm tra Main bằng đường thứ hai
+          <select name="second_path" required>
+            <option value="">-- chọn --</option>
+            <option value="PHONE_4G">Điện thoại 4G (không qua mạng xưởng)</option>
+            <option value="OTHER_DEVICE">Máy khác trong xưởng</option>
+            <option value="ADMIN_CONFIRMED">Admin/IT xác nhận Main sự cố</option>
+          </select></label>
+        <label>Kết quả kiểm tra <input name="second_path_note" required minlength="3" placeholder="VD: 4G mở mesflow lúc 08:12 cũng lỗi"></label>
         <label class="check"><input name="confirmed" type="checkbox" required> Tôi đã xác minh Main lỗi</label>
         <label class="check"><input name="partition_override" type="checkbox"> Main vẫn trả lời nhưng xưởng không dùng được (chỉ admin; mọi giao dịch sẽ là <b>tạm</b>)</label>
         <button type="submit" class="danger">Kích hoạt khẩn cấp</button>

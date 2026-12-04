@@ -28,6 +28,10 @@ class Config:
     # A START this soon after activation may repeat work whose online ACK was
     # lost just before Main failed: flagged UNKNOWN_PRIOR_OUTCOME for review.
     unknown_prior_window_s: int = 15 * 60
+    # F5 / #81 4.1: activation needs a recorded "second path" check (4G phone,
+    # another machine, or an admin's confirmation) besides this node's own
+    # probe. Fail closed by default; only an owner decision may turn it off.
+    require_second_path: bool = True
     snapshot_poll_s: int = 300            # normal mode: read-only cache refresh period
     backup_dir: Path | None = None        # periodic online backup target while EMERGENCY
     backup_interval_s: int = 300
@@ -55,7 +59,7 @@ def load(path: str | os.PathLike | None = None) -> Config:
         raw = json.loads(Path(path).read_text(encoding='utf-8'))
     for key in ('data_dir', 'bind_host', 'port', 'main_base_url', 'node_id', 'site_id', 'min_free_mb',
                 'snapshot_poll_s', 'max_soft_age_s', 'max_hard_age_s', 'backup_dir', 'node_token_file',
-                'unknown_prior_window_s'):
+                'unknown_prior_window_s', 'require_second_path'):
         env = os.environ.get('MESFLOW_STANDBY_' + key.upper())
         if env is not None:
             raw[key] = env

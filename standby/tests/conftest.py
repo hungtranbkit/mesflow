@@ -139,7 +139,8 @@ def svc(make_service):
 
 @pytest.fixture
 def active(svc):
-    svc.activate(station_code='ST1', username='totruong', pin='12345678', reason='Main không phản hồi, đã gọi IT')
+    svc.activate(station_code='ST1', username='totruong', pin='12345678', reason='Main không phản hồi, đã gọi IT',
+                 second_path='PHONE_4G', second_path_note='4G cũng lỗi')
     return svc
 
 

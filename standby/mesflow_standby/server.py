@@ -116,7 +116,8 @@ def make_handler(service: StandbyService, port: int):
                 if path == '/standby/v1/emergency/activate':
                     return self._send(200, {'ok': True, **service.activate(
                         station_code=body.get('station_code'), username=body.get('username'), pin=body.get('pin'),
-                        reason=body.get('reason'), partition_override=bool(body.get('partition_override')))})
+                        reason=body.get('reason'), partition_override=bool(body.get('partition_override')),
+                        second_path=body.get('second_path'), second_path_note=body.get('second_path_note') or '')})
                 if path in ('/standby/v1/emergency/drain', '/standby/v1/emergency/freeze'):
                     fn = service.drain if path.endswith('drain') else service.freeze
                     return self._send(200, {'ok': True, **fn(station_code=body.get('station_code'),

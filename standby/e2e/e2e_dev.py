@@ -217,7 +217,8 @@ def main():
     log('normal.flag_off_404', requests.get(a.strict + '/api/standby/v1/snapshot', headers={'Authorization': 'Bearer ' + token},
                                             timeout=10).status_code == 404)
 
-    act = {'station_code': f'SB-{sfx}', 'username': sup, 'pin': 'pin-' + sfx, 'reason': 'DEV drill: Main stopped'}
+    act = {'station_code': f'SB-{sfx}', 'username': sup, 'pin': 'pin-' + sfx, 'reason': 'DEV drill: Main stopped',
+           'second_path': 'PHONE_4G', 'second_path_note': 'DEV drill: 4G phone also fails'}
     r = sb.post('/standby/v1/emergency/activate', act)
     log('activation.refused_while_main_healthy', r.status_code == 409 and r.json()['code'] == 'MAIN_REACHABLE', http=r.status_code)
 
@@ -234,6 +235,10 @@ def main():
 
     # ------------------------------------------------------------ Main crash
     subprocess.run(['docker', 'stop', apic], capture_output=True, timeout=60)
+    no_second = {k: v for k, v in act.items() if not k.startswith('second_path')}
+    r = sb.post('/standby/v1/emergency/activate', no_second)
+    log('activation.f5_second_path_required', r.status_code == 409 and r.json()['code'] == 'SECOND_PATH_UNVERIFIED',
+        http=r.status_code)
     r = sb.post('/standby/v1/emergency/activate', {**act, 'pin': 'wrong-pin-x'})
     log('activation.wrong_pin_refused', r.status_code == 403 and r.json()['code'] == 'PIN_INVALID')
     r = sb.post('/standby/v1/emergency/activate', act)
