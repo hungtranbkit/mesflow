@@ -292,9 +292,15 @@ class Journal:
                                                     'carried_over': carried})
         return {'status': 'FROZEN', 'hwm_seq': seq, 'hwm_hash': h, 'carried_over': carried}
 
+    # Open = started under the station's CURRENT (not CLOSED) activation and not finished. A session that
+    # an earlier emergency carried over to Main at its freeze belongs to Main from then on: it must not
+    # block that worker's START, nor be finishable here, in a later emergency (2026-12-04 laptop run).
+    _OPEN_SQL = """SELECT e.* FROM open_sessions o JOIN events e ON e.seq=o.start_seq
+                     JOIN activations a ON a.id=e.activation_id
+                    WHERE o.station_code=? AND a.status<>'CLOSED' ORDER BY o.start_seq"""
+
     def _open_keys(self, c, station_code: str) -> list[str]:
-        return [r['session_key'] for r in c.execute('SELECT session_key FROM open_sessions WHERE station_code=? ORDER BY start_seq',
-                                                    (station_code,))]
+        return [r['session_key'] for r in c.execute(self._OPEN_SQL, (station_code,))]
 
     def begin_drain(self, station_code: str, actor: str, reason: str) -> dict:
         """ACTIVE -> DRAINING; straight to FROZEN when nothing is open."""
@@ -370,8 +376,7 @@ class Journal:
             return self.q1('SELECT * FROM events WHERE seq=?', (seq,))
 
     def open_local_sessions(self, station_code: str) -> dict[str, dict]:
-        rows = self.q("""SELECT e.* FROM open_sessions o JOIN events e ON e.seq=o.start_seq
-                          WHERE o.station_code=?""", (station_code,))
+        rows = self.q(self._OPEN_SQL, (station_code,))
         return {r['session_key']: r for r in rows}
 
     def pending_upload(self, limit: int = 25) -> list[dict]:

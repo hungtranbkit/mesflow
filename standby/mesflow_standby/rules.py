@@ -6,7 +6,8 @@ Outcomes:
                        snapshot hard-expired for START, already open locally).
   PROVISIONAL       -- recorded durably, but Main must review before it counts:
                        ownership, state or permission could not be VERIFIED
-                       (no valid station grant, stale snapshot, a Main-side
+                       (no valid station grant -- also one that expired
+                       during the emergency --, stale snapshot, a Main-side
                        session whose fate is unknown, partition override).
   CONFIRMED_LOCAL   -- every check verified against a fresh signed snapshot
                        under a verified station grant. Main still re-validates
@@ -55,7 +56,9 @@ def decide(event: dict, *, snapshot: Snapshot | None, activation: dict, open_loc
     """`open_local`: local_session_key -> START row still open on this station."""
     kind = str(event.get('event_type') or '').upper()
     provisional: list[str] = []
-    if activation.get('ownership') != 'VERIFIED':
+    if activation.get('ownership') == 'GRANT_EXPIRED':
+        provisional.append('GRANT_EXPIRED')          # verified at activation, ran out (or was revoked) since
+    elif activation.get('ownership') != 'VERIFIED':
         provisional.append('OWNERSHIP_UNVERIFIED')
     if activation.get('mode') == 'PROVISIONAL_ONLY':
         provisional.append('ACTIVATION_PROVISIONAL')

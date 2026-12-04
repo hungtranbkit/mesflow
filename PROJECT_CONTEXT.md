@@ -1,5 +1,27 @@
 # MESFlow project snapshot — 2026-12-04
 
+## Latest handoff — Local Standby OFFLINE acceptance on the real Kimex kiosk laptop (2026-12-04, task dt_766d4852c1df497e)
+- **Branch:** `agent/claude/standby-offline-acceptance-20261204` (base main 8fbc63a). Full report: `standby/docs/OFFLINE-ACCEPTANCE-20261204.md`. Evidence: Dell `task-artifacts/standby-20261204h`.
+- **Verdict:**
+  - YES on a *prepared* node: activation (PIN from the signed snapshot, second-path declaration, no OTP/admin) and floor work run with Main AND network gone, via the local page in a browser on the laptop. Survives browser reopen, node restart and kill -9. Recovery is manual: staging import, four eyes, exact reconcile (36 accepted = 35 APPLIED + 1 DISCARDED).
+  - NO for "its scanner": the only scanner is the ESP32/GM65, a Wi-Fi client of Main via the laptop hotspot, and the loopback-only standby cannot receive it. Offline input = USB keyboard or a USB HID wedge scanner. Physical test BLOCKED.
+  - NOT production-ready.
+- **Bugs found on the laptop, fixed here (NOT yet in the installed 8fbc63a package):**
+  - B1: sessions carried over at a freeze leaked into the next emergency (ALREADY_OPEN, listed finishable). Fix in `journal.py`: open = current non-CLOSED activation.
+  - B2: grant expiry/revoke during an emergency went unnoticed while Main FENCES those events. Fix in `service._grant_view`: per-event re-check → PROVISIONAL `GRANT_EXPIRED`; status exposes `grant_valid_until`.
+  - Tests: node 76/76; `standby/e2e/kiosk_offline/offline_clock_suite.py` 26/26 (installed code on the laptop and fixed code on Dell).
+- **Added:**
+  - `standby/packaging/standby-launcher.sh` + `.desktop` template. DEV proposal, NOT installed. Opens 127.0.0.1:8765 in its own Firefox profile and refuses while the production kiosk runs without the Maintenance flag.
+  - Harness `standby/e2e/kiosk_offline/` (ffdrive WebDriver driver, labtools, orchestrator).
+- **State left:**
+  - Laptop node NORMAL; journal 1018 / digest 7385f2d3…; pre-test backup in `~/mesflow-standby-devtest/backups/standby-20261204T114425Z.sqlite3`.
+  - DEV grant epoch 3 live and cached (node prepared). Route and `sbkiosk-*` up.
+  - Strace drop-in and test profiles removed.
+- **Next:**
+  - Review/QA this branch, rebuild the package, reinstall on the laptop (owner).
+  - Owner decides on a USB HID scanner, launcher install, activator PINs and grant renewal (30 d, spent by each handback).
+  - ESP→standby bridging only via ADR (SB-P1-02).
+
 ## Current handoff — Local Standby (ADR-002 rev.2 + F5), #73/#83/#82 MERGED; final main `8fbc63a`; release 71.0.0.401; DEV final artifact recorded; laptop: audited 8fbc63a package INSTALLED user-level on the real kiosk laptop + DEV acceptance PASS (official root install pending owner); DEV self-start/recovery layer LIVE (user units + timers + persistent sbkiosk containers, drills D1-D6 PASS); NOT deployed to production
 - **DEV self-start / recovery, 2026-12-04 (task dt_a1e23c646a634fbb), branch `agent/claude/standby-devtest-recovery-20261204` (stacked on #85):** record `standby/docs/BENCH-SB-P0-09-20261204.md` §6, runbook RB-9, code `standby/packaging/devtest/` + `standby/tests/test_devtest_check.py` (10 tests; standby suite 82 passed).
   - **Laptop:** node unit `Restart=always` + 3→60 s backoff, never gives up. `mesflow-standby-devtest-health.timer` (60 s) restarts only its own unit when the node is hung; GET only; Main loss is logged and never triggers Emergency.
