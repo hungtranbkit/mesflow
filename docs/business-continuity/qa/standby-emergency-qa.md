@@ -416,6 +416,65 @@ Chỉ laptop/VM **DEV**, Main **DEV**, dữ liệu tổng hợp. Ghi commit SHA,
 - **DEV smoke độc lập:** vẫn thiếu. DEV `sbdev401` là loopback trên máy Dell. Cách hợp lệ: Dell chạy `dev_smoke.py` tại chỗ (kể cả `--identities` với 2 tài khoản thật, sau khi stack bỏ auto-login) rồi dán JSON lên #83. QA **không** yêu cầu publish service loopback ra mạng.
 - **Production:** NO-GO (không đổi). Không deploy, không flash, không đụng laptop xưởng.
 
+### 13.3 Bind SHA fix `120a8a3` → head hiện tại `e43842b` (#83: `879a207` fix + `120a8a3` test seed + `e43842b` chỉ docs)
+
+**Review diff `5a092f2..120a8a3`** (15 file, +637/−41):
+
+| Phát hiện | Fix | Kết luận QA |
+| --- | --- | --- |
+| I7 downgrade | Downgrade lock `ACCESS EXCLUSIVE` cả 8 bảng **trước** khi đếm. Có bất kỳ dòng nào (kể cả node/grant/activator) → `StandbyDowngradeRefused`, transaction rollback. `MESFLOW_STANDBY_DOWNGRADE=archive` chuyển bảng sang `standby_archive_<UTC>` và kiểm lại số dòng. Giá trị mode khác → từ chối. Có `restore-standby-archive.sql` (một transaction, từ chối ghi đè dữ liệu live, kiểm số dòng, `DROP SCHEMA` RESTRICT). | ✅ Đúng hợp đồng QA; chặt hơn QA yêu cầu (cả dữ liệu cấu hình cũng chặn). Manifest/RUNBOOK đã sửa câu re-import: event `STAGED` không tự gửi lại. |
+| I9 gate | `scripts/test/standby-node-tests.sh` (rootdir riêng; fail khi 0 test hoặc **có bất kỳ** skip/xfail); gọi trong `run-all.sh` + job riêng `standby-node` (10 phút); `test` job `timeout-minutes: 60`. | ✅ Node suite 72 passed (local + CI). |
+| F5-bool | `_strict_bool`: chỉ `1/true/yes`, `0/false/no`; còn lại `ValueError`. | ✅ |
+| I8 rollback | Target ghi khi cài (`.rollback-target`) hoặc truyền tên; dùng xong thì xóa (rollback lần 2 từ chối); kiểm SHA256SUMS; từ chối khi journal schema > schema của bản đích. | ✅ Kiểm tĩnh; chưa chạy thật (cần root + systemd, mục bench §12). |
+| I5 DEV | Mặc định strict: không auto-login, không legacy tokenless/autobind, không force-delete-PO. `LEGACY_DEV=1` mới bật lại, ghi rõ "không dùng làm bằng chứng nghiệm thu". `dev_acceptance.py` của Dell kiểm env/route/port. | ✅ Chạy thật script với `docker` giả: không cờ cấm, chỉ `127.0.0.1`. |
+
+**Điều chỉnh test QA theo bản fix** (không nới tiêu chí):
+- I7 nonempty cho audit/decisions **không** chèn node, để chắc chắn lý do từ chối là chính dòng ledger đó.
+- Race test không có dòng nào khác ngoài dòng race.
+- Thêm test archive: mọi dòng sang schema archive với số dòng và audit y hệt; audit đã archive vẫn append-only; upgrade lại được. Thêm test mode lạ → từ chối.
+- `32fe721`: harness chạy được trong image test.
+  - Shim cần `python3` trong PATH.
+  - `dev_smoke` được nạp theo đường dẫn file.
+  - Check timeout workflow skip **có giải thích** trong image vì `Dockerfile.test` không COPY `.github`. Check này chạy và pass trên checkout local.
+
+**Bằng chứng:**
+
+| Commit được test | CI | Kết quả |
+| --- | --- | --- |
+| `5a092f2` + #82 (targeted `e2075de`) | 47257860733 | 30 fail đúng lý do / 84 pass (§13.2) |
+| `120a8a3` + #82 (targeted `2b952f4`) | 47259091196 | 10 fail, **đều do harness QA không chạy được trong image** (không phải lỗi Dell). Mọi test I7 PG pass. Đã sửa ở `32fe721`. |
+| `120a8a3` + #82 `32fe721` (targeted `a82dc0b`) | 47259751842 | **success: 129 passed, 1 skip có giải thích, 0 fail**; standby-node 72 passed |
+| `120a8a3` + #82 `32fe721` (full, `e102964`) | 47259746396 | QA tự **hủy** khi head chuyển sang `e43842b` (chỉ docs) để bind đúng SHA hiện tại |
+| **`e43842b` + #82 `32fe721` (full, `qa/standby-fix-e43842b` @ `28a9504`)** | 47262300012 | **success.** standby-node 72 (job riêng + trong `run-all`); unit 603, static 1272, behavior 45, integration 798, **Playwright 624**; **0 fail, 0 xfail**. Theo JUnit: downgrade guard QA 9/9, regress QA 13/13 (r1–r11), e2e 5/5, migration order 1/1, gates 42 + 1 skip có giải thích, laptop L01–L12 12/12, harness 41; Dell `test_standby_migration_guard_pg` 6/6, `test_standby_pg` 15/15. Skip standby: 20 `BOUND ELSEWHERE` (§9.4), 2 `cryptography` (đối chiếu riêng 150/150), 1 check timeout workflow (`.github` không có trong image; **chạy trên checkout `e43842b`: 43/43 gates pass**). |
+| `120a8a3` (CI của Dell) | 47258841103 / 47258846946 | bị hủy do Dell push `e43842b` |
+| `e43842b` (CI của Dell, push) | 47261136480 | success |
+| Local `120a8a3` | — | gates + bound + harness + Main unit: 122 passed, 1 skip (`cryptography`; đã đối chiếu riêng 150/150); `standby-node-tests.sh`: 72 passed |
+
+**Smoke DEV (phối hợp, bằng chứng tại chỗ của Dell, không kiểm độc lập được):** theo `standby/docs/TEST-MATRIX.md` @ `e43842b`, trên `sbdev401` strict auth, image có label revision `120a8a3`:
+- `dev_acceptance.py` 13/13;
+- e2e 49/49 với `four_eyes.distinct_real_accounts`: activator ≠ người apply ≠ người duyệt handback, tất cả đăng nhập bằng mật khẩu;
+- rollback: downgrade thường bị từ chối; archive giữ đúng số dòng; restore cho dòng y hệt.
+
+Dell cũng tự báo rằng các lần drill trước (`531b04f`, `6947be4`) dùng downgrade cũ **đã làm mất** dòng standby của DEV. Đúng lỗi I7; dữ liệu còn trong dump.
+
+QA **không** tự chạy lại được (loopback máy Dell, không route riêng được duyệt), nên đây vẫn là **nghiệm thu do Dell tự báo cáo**. Để độc lập hơn mà không publish service: Dell chạy `tests/standby_qa/dev_smoke.py … --identities` tại chỗ và dán JSON, hoặc admin cấp một route riêng được duyệt (ví dụ SSH tunnel do admin cấp quyền). Chưa có quyền này; **không có link phê duyệt chính thức nào** để báo.
+
+**Go/No-go (head `e43842b`, theo bằng chứng ở trên):**
+- **#83 @ `e43842b26…`: GO kỹ thuật cho merge** (owner/admin quyết, QA không merge).
+  - Full CI xanh trên `e43842b` + #82 và trên `e43842b` riêng (CI của Dell).
+  - Mọi regression I7/I9/F5-bool/I8/I5: fail trên `5a092f2` (run 47257860733), pass trên SHA này.
+  - #83 merge sạch lên `main` `e25f3cb` (`main` không có commit mới).
+- **#82 @ `32fe721`, merge NGAY SAU #83**, rồi chạy lại CI trên commit merge thực tế. Merge-tree sạch; diff chỉ gồm `tests/` + QA docs. Merge #82 trước #83 thì các test standby chỉ skip, không gây hại, nhưng mất ý nghĩa gate.
+- **Điều kiện merge:** chỉ khi CI trên chính commit merge của `main` xanh. Nếu head #83 đổi, phải bind lại SHA mới.
+- **DEV:** GO. Bằng chứng tại chỗ của Dell cho thấy strict auth và hai tài khoản thật. Smoke độc lập của QA vẫn thiếu: không có route riêng được duyệt, và QA không publish loopback.
+- **Production: NO-GO**, giữ nguyên. Cần:
+  - owner go theo SB-P0-10;
+  - bench laptop §12 (`install-dev.sh --rollback` thật, systemd, ENOSPC, mất điện);
+  - owner chấp nhận second path tự khai.
+  
+  Không deploy, không flash, không đụng laptop Kimex.
+
 ## 14. Còn pending
 - **Bench phần cứng/VM DEV** (§12): chưa chạy, vì lane này không có thiết bị DEV. **Không** có nghiệm thu vật lý; không chạm laptop xưởng hay production.
-- **Merge:** chờ owner. #73 đã merge (`e25f3cb`); #83 merge sạch lên `main` (§13). QA không merge.
+- **Merge:** chờ owner/admin. Thứ tự #83 (`e43842b`) → #82 (§13.3). QA không merge.
+- **Smoke DEV độc lập:** cần route riêng được duyệt hoặc JSON từ `dev_smoke.py --identities` do Dell chạy tại chỗ.
