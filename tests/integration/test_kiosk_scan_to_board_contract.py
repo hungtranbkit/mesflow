@@ -37,7 +37,8 @@ import pytest
 
 from conftest import BASE_URL
 
-pytestmark = [pytest.mark.postgres, pytest.mark.integration]
+pytestmark = [pytest.mark.postgres, pytest.mark.integration,
+              pytest.mark.usefixtures('all_day_test_shift')]
 
 HCM = timezone(timedelta(hours=7))
 

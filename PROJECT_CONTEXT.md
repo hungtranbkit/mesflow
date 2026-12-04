@@ -1,814 +1,264 @@
-# PROJECT_CONTEXT.md
+# MESFlow project snapshot — 2026-12-04
 
-Living handoff for the MESFlow app repo (`hungtranbkit/mesflow`). Read after
-`AGENTS.md` / `PROJECT.yaml`. Code, tests, git and the running stacks win over
-anything stale here; fix this file when they disagree.
+## Current handoff — Local Standby (ADR-002 rev.2 + F5), PR #83 integrated with main after #73 merge; release 71.0.0.401; NOT merged, NOT deployed to production (2026-12-04)
+- **2026-12-04 (b), QA §13 final (#83 comment 7399522808) fixed (task dt_18c599edc50f4b1c):**
+  - **I7:** `0064.downgrade` locks the 8 tables and REFUSES if any row exists; empty → drop. `MESFLOW_STANDBY_DOWNGRADE=archive` moves to `standby_archive_<UTC>` (verified); `standby/packaging/restore-standby-archive.sql` restores. Preferred rollback = keep 0064 + flag OFF; the `.400` image cannot boot on a 0064 DB. Tests: `tests/integration/test_standby_migration_guard_pg.py`.
+  - **I9:** `scripts/test/standby-node-tests.sh` (no skips allowed) runs in `run-all.sh` and as parallel CI job `standby-node`; full job timeout 60 min.
+  - **I8:** `install-dev.sh` records `.rollback-target`, one-shot, explicit `--rollback <name>`, journal schema check.
+  - **I5:** `dev-main-stack.sh` strict auth by default (`LEGACY_DEV=1` for the old flags); `standby/e2e/dev_acceptance.py`; drill uses two distinct managers.
+  - **F5 nit:** node booleans strict, unknown value = config error.
+  - DEV `sbdev401` requalified at `120a8a3` (strict); backup `task-artifacts/standby-20261204b/dev-backup/`.
+- **2026-12-04 integration (task dt_f666f1f440ad4e0b):**
+  - #73 merged to `main` as `e25f3cb` (2026-12-04 01:31Z). `origin/main` merged into the #83 branch with no conflicts; #73's head was already in the branch, so Main app code is identical to the QA-reviewed `49b7232`. One migration head: `0063 → 0064`.
+  - **Version:** `71.0.0.401` (VERSION.txt, release.json, compose.yml); manifest `docs/operations/RELEASE_LOCAL_STANDBY_20261204.md` (rollback: downgrade to `0063` with the .401 image, then .400 by digest; back up `standby_*` first if the flag was ever ON).
+  - **F5 fail closed by default:** node `activate` requires `second_path` (`PHONE_4G`/`OTHER_DEVICE`/`ADMIN_CONFIRMED`) + `second_path_note`, else 409 `SECOND_PATH_UNVERIFIED` (nothing written). Only node config `require_second_path=false` (owner decision) disables it. Main flags any activation without a valid record as `SECOND_PATH_UNVERIFIED` (advisory review reason, apply needs a note). Contracts v1.2.
+  - **QA #82 rebind needed for F5:** `standby_qa_support._activate` and binding `enable_emergency` must pass the second path (patch posted on #82).
+  - **Isolated DEV deploy on Dell (not dev.mesflow.net):** prefix `sbdev401`, image `mesflow-app:71.0.0.401-dev-<sha>`, flag ON at `http://127.0.0.1:18401`, flag OFF at `http://127.0.0.1:18400`, own Postgres `sbdev401-pg`, synthetic data, per-run signing seed in `~/.cache/mesflow-standby-dev/sbdev401` (0700). Remove: `standby/packaging/dev-main-stack.sh down sbdev401`. The shared DEV `mesflow-dev-app` (.398, DB at 0054, no standby tables) was not touched.
+  - Evidence: `standby/docs/TEST-MATRIX.md` § Integration 2026-12-04; logs in `/home/dell/workspace/task-artifacts/standby-20261204` (Dell).
+- **Decisions:**
+  - **Admin, PR #79 comment 7376175389:** Normal Main-first + manual Local Standby/Emergency on the Web Kiosk laptop. Normal kiosk writes stay on Main; the standby caches a signed snapshot (read-only) and never relays.
+  - **Rev.2, after independent QA #82 (comment 7379538287):** EVERY emergency event, including `CONFIRMED_LOCAL`, is imported into Main **staging** only and is never auto-applied. A second authorised person applies or discards a previewed manifest.
+- **Branch:** `agent/claude/local-standby-mvp-20261203`, base `main` (contains #73 `e25f3cb`).
+- **Node** (`standby/`, imports nothing from `mesflow`, not in the prod image):
+  - **Journal:** SQLite WAL FULL, ACK after COMMIT, hash chain, fail closed. EFBIG/`SQLITE_IOERR_WRITE` now count as `DISK_FULL_READONLY`. Schema v2 adds drain/freeze columns, migrated in place on open.
+  - **Station lifecycle:**
+    - ACTIVE → DRAINING (PIN; START refused `DRAINING_NO_NEW_START`) → FROZEN.
+    - The high-water mark (seq + row hash) is set in the same transaction as the FINISH that closes the last open session, or by a forced freeze that records `carried_over`.
+    - Then → HANDBACK_REQUESTED (only from FROZEN) → CLOSED (only with a Main-signed receipt matching the mark). A rejected handback goes back to FROZEN.
+  - **`UNKNOWN_PRIOR_OUTCOME`:** an advisory flag on a START within `unknown_prior_window_s` (900 s) of activation, or when the operator sets `prior_unknown`.
+  - **Honest labels:** the UI never says "success"; the node learns APPLIED/DISCARDED from Main's `GET /ledger`.
+- **Main:**
+  - **Code:** `db/repositories/standby.py`, `web/standby.py`, console `web/standby_console/` (served at `/api/standby/v1/admin/console`, outside `/static`, so 404 while the flag is OFF).
+  - **Migration `0064_local_standby`:** additive, 8 tables (nodes, grants, activators, activations, import_events = staging, decisions, handbacks, audit). The audit is append-only by trigger, and `standby_activations` FK uses `ON DELETE CASCADE`.
+  - **Import** writes only staging, with `review_reasons`.
+  - **`decide`:**
+    - Only admin/manager, and never the activator; violations raise `FourEyesError` (403).
+    - The manifest SHA-256 is re-checked under a per-station advisory lock.
+    - Apply goes through `WorkSessionRepository` with `request_id=EMG-<uuid>`, after re-checking QC.
+    - States: `APPLIED`, `REJECTED_ON_APPLY` (business) or `RETRY` (infrastructure). Both of the latter are actionable (retry/discard with a note).
+    - Idempotent per `decision_id`.
+  - **Handback** needs FROZEN, a contiguous ledger up to the mark with a matching hash, all station events decided, and an approver who is neither the activator nor the requester. Reject is also available.
+- **Preserve:**
+  - no apply at import;
+  - no self-approval;
+  - hard reasons (`FENCED`, `ACTIVATOR_*`, `STATION_UNKNOWN`, `ACTIVATION_*`) can only be discarded;
+  - nothing is ever deleted (staging, decisions, audit, journal);
+  - no automatic failback;
+  - flag default OFF; normal online path unchanged.
+- **Config:**
+  - **Main:** `MESFLOW_STANDBY_ENABLED`, `MESFLOW_STANDBY_SIGNING_KEY` (secret), `_KEY_ID`, `_SITE_ID`, `_SOFT/HARD_LIMIT_HOURS`, `_REVOKED_KEY_IDS`.
+  - **Node:** `unknown_prior_window_s`, `require_second_path` (default true).
+  - **Compose:** the flag is ON only on `mesflow-test-api-standby`.
+- **Verified rev.2** (DEV, synthetic; `standby/docs/TEST-MATRIX.md`):
+  - node 52; Main unit 21 + 1 skip; Main PG 14;
+  - QA #82 rebound in a scratch copy: e2e 8/8 (F1/F2 pass, no xfail) and laptop 12/12 (L06/L07 pass);
+  - regression 35; E2E drill 44/44; Playwright node 19/19 and console 10/10;
+  - 72 h capacity PASS (p99 8.3 ms).
+- **QA coordination:** QA's unmodified e2e fails by design on rev.2 (it asserts apply-at-import). The rebind diff is posted on #82, and QA removes its xfails only after its own run passes.
+- **Next / blockers:**
+  - SB-P0-09: real-laptop acceptance (owner go + access).
+  - SB-P0-10: production deploy needs an independent review of the exact integration SHA, the PR merge and an owner go (flag stays OFF).
+  - F5 level 2 (verifiable second path: signed phone confirmation) is SB-P1-10, owner decision.
+  - F6: someone with production rights verifies the compat tokenless flags are OFF.
+  - P1: full admin UI, LAN/TLS, ESP after G1–G4, encryption, paper tickets, `prior_request_id` in `kiosk.js`.
 
-> Note: the long-lived UI refactor line `refactor/ui-consolidation-20260928`
-> has its OWN `PROJECT_CONTEXT.md` (P0–P3 handoff). This file was created on
-> main by the kiosk hotfix below. When main is next merged into that line,
-> keep both sections (add/add conflict — concatenate, don't pick one).
+## Current handoff — Kiosk trust release 71.0.0.399 (2026-12-03): merged + built, NOT deployed
+- **Merged to `main` in manifest order**, each at its exact reviewed head with green CI:
+  - #69 `c8bb55f`, legacy ESP routes need the kiosk's own token;
+  - #70 `91aa394`, login hardening, migration `0060`;
+  - #74 `d23ac8e`, durable revoke (B8) + CSRF on kiosk credential admin routes, migration `0061`;
+  - #76 `a839695`, observe→enforce + `credential_revoked_at`, migration `0062`;
+  - #72 `ac2426d`, re-enrollment UI;
+  - #75 `f8e8884`, live Playwright spec, manifest, read-only preflights, version bump.
+- **Release:** built once from `f8e8884` with `scripts/build-release.sh`.
+  - Version `71.0.0.399`, image digest `sha256:2b8cc2af06ab3763fb4dc8b9eac5b02d181f1ef8b65b7fcbce985d79f871e26d`, schema `0062_kiosk_token_observations`.
+  - Artifacts are in `artifacts/releases/71.0.0.399/`; the zip and bundle checksums verified OK.
+  - `.398` is the live version and the rollback target. Never rebuild it from this source.
+- **Verification actually run:**
+  - integration tree full pytest: 2284 passed, 59 skipped;
+  - live Playwright `kiosk-revoke-reenroll-live.spec.js` 3/3;
+  - CI green on every merged head (one WebKit flake in `app-support-widget` back-to-top on the #75 push run passed on rerun; unrelated to this release);
+  - isolated qualification of the exact `.399` image on a throwaway network: 22/22. It upgraded in place from the live `.398` image at `0059` and covered:
+    - 0061 cleared the hashes of revoked rows, and 0062 backfilled them;
+    - the ACTIVE kiosk's own token still works;
+    - observe mode allows and records;
+    - heartbeat telemetry;
+    - a cross-site revoke gets 403; a same-origin one gets 200;
+    - a revoked→ACTIVE identity gets 403 in observe mode;
+    - both preflight SQL files run read-only with no credential material in the output;
+    - downgrade to `0059` works.
+  - The QA lane independently ran 39/39 on exact `main` plus a production-shaped upgrade rehearsal.
+- **Production GO/NO-GO:** NO-GO for a broad deploy until the owner gives an explicit go. The read-only production preflight (`scripts/preflight/kiosk_trust_20261203.sql`) has NOT been run, because no agent here has production DB access; it must be run by someone with production admin access before deploy.
+  - Deploy ONLY with `MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe`. Leave the bridge and autobind OFF.
+  - Then run the Origin/Host smoke test from the manifest.
+  - Then rotate the exposed kiosk credential with the new UI; the deploy itself does not rotate it. Details are in the private report, not in this public repo.
+  - Switch to `enforce` only after `scripts/preflight/kiosk_token_enforce_gate.sql` is clean following a soak.
+- **Migration risks:**
+  - `0060`: concurrent index; safe online.
+  - `0061`: data-only and irreversible. It clears hashes on non-ACTIVE rows, which are already revoked credentials.
+  - `0062`: adds a table and a column, and is reversible.
+  - Rollback: `alembic downgrade 0059…` with the `.399` image, then the `.398` image by digest.
+- **Hard deploy gate found in the 2026-12-03 audit:** `scripts/deploy.sh` and `scripts/deploy-remote-test.sh` neither set nor check `MESFLOW_KIOSK_TOKEN_ENFORCEMENT`, and the code default is `enforce`. This was verified on the `.399` image with `MESFLOW_ENV=production`: with no variable, tokenless or wrong-token kiosk calls get 403, and the firmware then drops START/FINISH.
+  - Before deploying, add `MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe` to the target `.env`; compose `env_file` passes it through.
+  - After deploying, `docker exec mesflow-app printenv MESFLOW_KIOSK_TOKEN_ENFORCEMENT` must print `observe`, or roll back.
+  - Neither deploy script has an approval prompt; the owner's explicit go is the control.
+- **Next:** #73 (kiosk device details) bumps to `71.0.0.400` with `0063` on `0062`; it is owned by another lane, and coordination is posted on the PR.
+  - Recommended sequence: `.399` in observe mode first, then `.400` as a separate step. If `.400` ships alone, it needs its own full isolated qualification (`.398`@`0059` → `0063`, plus rollback).
+  - After #73, a heartbeat without the kiosk's own token no longer refreshes liveness or OTA readiness, in every enforcement mode. During the observe soak, an "offline" kiosk can mean a token problem.
+- **Residual P2 findings, still on `main`, not regressions from this release:**
+  - anonymous `/api/lookup` badge lookup with predictable badge QRs. This is an owner decision; it likely blocks any public-ready claim.
+  - anonymous kiosk event ingest;
+  - `ota-readiness` writing the binding when UNBOUND;
+  - no CSP;
+  - the instance secret falling back to the internal API token;
+  - anonymous route map and version endpoints;
+  - the #70 unknown-client throttle bucket.
 
-## Private operational ML adapter — 2026-10-11
+## Current handoff — Kiosk token observe→enforce rollout (2026-12-03)
+- Branch `agent/claude/kiosk-token-observe`, stacked on #74 (`agent/claude/kiosk-revoke-durable`); migration `0062` follows `0061`.
+- **Why:** ESP firmware treats a 403 on START/FINISH as a final business rejection and DROPS the transaction (review of #69). Enforcing #69's own-token gate on a kiosk with a missing or mismatched token would silently lose work.
+- **`MESFLOW_KIOSK_TOKEN_ENFORCEMENT`** = `enforce` (default; any value other than `observe`) or `observe`. In observe mode, failing requests on the token-gated routes are allowed but recorded.
+- **`kiosk_token_observations`** (device_uuid, route, reason ok|missing|mismatch, outcome telemetry|refused|allowed_observe|allowed_bridge as part of the key, hits, first/last seen; heartbeat telemetry sampled at most once per key per minute):
+  - written on every gated-route failure;
+  - written on every `/api/station/heartbeat` as telemetry; the heartbeat never refuses;
+  - never stores the token itself.
+- **`kiosk_identities.credential_revoked_at`:**
+  - set by `set_status` when it clears a hash (B8); cleared by approve / enrollment claim / bind_legacy;
+  - backfilled for rows that are DISABLED, or PENDING with a station;
+  - token-gated routes refuse a revoked identity in EVERY mode (`KIOSK_REENROLL_REQUIRED`). This closes the #74 review finding that the bridge or observe mode would reopen a revoked-then-reactivated kiosk by uuid. Legacy kiosks that never held a token still use the bridge.
+- **Rollout rule:**
+  1. deploy with `observe`;
+  2. watch `kiosk_token_observations` until no ACTIVE hardware kiosk has missing/mismatch rows after a soak window;
+  3. switch to `enforce`.
+- **Tests:**
+  - `tests/test_kiosk_token_observe_unit.py` and `tests/integration/test_kiosk_token_observe_pg.py`;
+  - every kiosk/login/offline integration file: 241 passed;
+  - migration round trip `0062` → `0060` → head.
 
-- Branch `feat/ml-ops-anomaly-20261011`, isolated worktree from main `3bbc630`.
-  `app/mesflow/ml_ops` is a separate opt-in backend/worker; it is not imported
-  into kiosk app startup, routes, compose or existing services. Defaults off.
-- Real private ML Engine PR #68 (`efbe0e9`, HP 127.0.0.1:18788) IsolationForest
-  plus physical-unit median/MAD evidence on confirmed CLOSED PRODUCTION
-  sessions. No IoT claims or employee performance scoring. Same-OP sessions
-  may span employees. Gateway receives numeric matrices, no MES identifiers.
-- Operator-approved OP-scoped security-barrier view + dedicated SELECT-only
-  credential required. Worker rejects broad/elevated DB roles. No live MES
-  provisioning/business writes. Explicit training only, durable cooldown,
-  inference-only batches, version/no-data/TTL/rate/scope gates, private files.
-- Snapshot reader is M2M-only at 127.0.0.1:18789 with a separate read key;
-  no frontend key or UI route. Future UI integration must enforce current
-  MES session/RBAC before proxying scoped data. Do not publish this endpoint.
-- Real-engine synthetic and actual HTTP disable/recovery/stop smoke PASS.
-  Synthetic holdout: 192 train, 48 held out; 4/36 normal false positives
-  (11.11%), 12/12 injected flags. No claim about real production accuracy.
-- Real enablement/distribution/FPR assessment BLOCKED pending approved scoped
-  reader/view/OP scope and human-reviewed labels. Existing kiosk/admin/
-  replication credentials were not repurposed. No production deployment;
-  temporary adapter stopped, ML/kiosk service/container identities unchanged.
-- [PR #48](https://github.com/hungtranbkit/mesflow/pull/48); full
-  [CI 38129872663](https://github.com/hungtranbkit/mesflow/actions/runs/38129872663) PASS on `a235506`: 2,046 Python/PostgreSQL + 607 browser, 31 skipped.
-  Final handoff commits are documentation only.
-- [Runbook](services/ml-ops-anomaly/README.md),
-  [verification/limits](docs/evidence/ml-ops-anomaly-hp-20261011.md).
-  Rollback disables/stops only adapter; keep gateway and kiosk untouched.
+## Current handoff — Durable kiosk credential revocation, B8 (2026-12-03)
+- Branch `agent/claude/kiosk-revoke-durable`, stacked on `agent/claude/login-hardening` (#70), because migration `0061` follows #70's `0060`.
+- **Defect:** `POST /api/kiosk-management/<id>/status` only flipped the status. PENDING/DISABLED kept `token_hash`, and a later `{ACTIVE}` revived the old (possibly leaked) token.
+- **Fix:** `KioskRepository.set_status` (`db/repositories/execution.py`) clears `token_hash` on every transition except ACTIVE→ACTIVE, so a legacy non-ACTIVE row that still has a hash is also cleaned on reactivation.
+  - It closes any approval window when leaving the current status, and returns `previous_status` / `token_revoked`.
+  - The route audits `KIOSK_STATUS_CHANGE {status, previous_status, token_revoked, device_uuid}`, and never echoes `token_hash` or `enroll_secret_hash` to the browser.
+- **New credential:** issued only through approve-enrollment → the device's own claim (an atomic, single-use UPDATE under `FOR UPDATE`), USB provisioning, or "Cấp token". USB provisioning still refuses previously bound identities, because `station_id` is kept.
+- **Migration `0061_kiosk_inactive_no_token`:**
+  - data only: clears hashes on non-ACTIVE rows and stale approval windows on non-PENDING rows;
+  - downgrade is a no-op (revoked credentials are never restored);
+  - no CHECK constraint, on purpose: existing defence-in-depth tests insert legacy non-ACTIVE rows that still carry a hash.
+- **CSRF guard:** `web/execution.py` `_require_same_origin_json()` on the kiosk credential admin routes (approve, status, approve-enrollment, USB challenge/complete, rename).
+  - It refuses `Sec-Fetch-Site: cross-site|same-site` and an `Origin` whose host ≠ the request Host (`MESFLOW_TRUSTED_ADMIN_ORIGINS` adds extra hosts for a Host-rewriting proxy).
+  - It requires an application/json body, except for the USB routes and rename.
+  - nginx and the test edge both preserve Host.
+- **Tests:** `tests/integration/test_kiosk_revoke_durable_pg.py` (16). `test_kiosk_display_numbers_pg.py` now asserts the hash is cleared after the DISABLED→ACTIVE round trip.
 
-## Issue #40 — instant FAQ live on TEST (2026-10-10 12:28 ICT)
+## Current handoff — Login hardening (2026-12-03 trust-boundary audit)
+- Branch `agent/claude/login-hardening` (PR #70) off main `9801f94`.
+- **Post-login redirect:** `/login?next=` used to reach `location.href` unchecked. That was an open redirect, and with `javascript:` it ran script in the origin. `web/app.py` `safe_next_url()` now allows same-origin paths only, and `static/login.js` `safeNext()` repeats the check.
+- **Failed-login throttle on `/api/auth/login`** (`MESFLOW_LOGIN_MAX_FAILURES`, default 10, `MESFLOW_LOGIN_FAILURE_WINDOW_MINUTES`, default 15, 0 disables). It is checked BEFORE the password and counts the `LOGIN_FAILED` audit rows.
+  - **Lockout-DoS resistant (OWASP device cookies):** a successful login sets the signed `mf_login_device` cookie (itsdangerous, salt `mesflow-login-device-v1`, HttpOnly, SameSite=Lax, Path=/api/auth/login, `MESFLOW_LOGIN_DEVICE_COOKIE_DAYS`, default 180).
+  - **Buckets:** failures are counted per cookie nonce (`details_json.device`), plus ONE bucket for unknown clients (`device=''`). A guesser throttles only unknown clients; the user's known browsers keep working.
+  - **Cookies that don't count:** tampered cookies, cookies signed with another key, and cookies issued to another user are all treated as unknown clients.
+  - **Kiosk-mode logins** (shared walk-up terminals) never get the device cookie and stay unknown clients.
+  - **Bounded audit growth:** `LOGIN_THROTTLED` is written at most once per minute per bucket (`recently_throttled`).
+- **Migration `0060_audit_login_failure_index`:** a partial index on `LOGIN_FAILED` rows, built CONCURRENTLY, with a downgrade.
+- **Tests:** `tests/test_login_hardening_unit.py` and `tests/integration/test_login_hardening_pg.py` (37 pass on an isolated stack; unit/static/behavior 1540 passed, 58 skipped).
+- **Residual:**
+  - A new or unknown device can be throttled for the window while an attack is going on.
+  - There is no per-IP limit (`X-Forwarded-For` is spoofable behind the tunnel).
+  - There is no CSP header (P2).
 
-This supersedes the old topic-selection support design recorded below.
+## Current handoff — Legacy ESP routes require the kiosk's own token (2026-12-03 trust-boundary audit)
+- Branch `agent/claude/kiosk-trust-audit` off main `9801f94`.
+- **Defect:** `/api/kiosk/offline-snapshot`, `/api/station/events/sync`, `/api/kiosk/offline-sync`, `/api/kiosk/reconcile` and `/api/session/group/start|finish` identified the device by its public `device_uuid` alone, through `_legacy_kiosk_identity`. Anyone who knew a uuid could read the active roster with badge QR values and post START/FINISH as that kiosk.
+- **Fix:** `web/execution.py` `_require_device_token()` requires THIS identity's current `X-Kiosk-Token` (hmac compare against its `token_hash`). Otherwise it returns 403 `KIOSK_TOKEN_REQUIRED`.
+  - **Bridge:** `MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK` (default 0) admits tokenless requests only, with a warning on every use. The compatibility test API (`mesflow-test-api`) sets it to 1; the strict API keeps the production default.
+  - **Firmware:** ESP firmware already sends the token on every request.
+  - **Unchanged:** the telemetry heartbeat and kiosk_v2 bootstrap/heartbeat stay identity-only by design.
+- **Tests:** `tests/integration/test_kiosk_device_token_strict_pg.py` (strict API).
+- **Local isolated stack:**
+  - kiosk, offline and legacy-route files: 377 passed;
+  - strict file: 5 passed; against the tokenless API, 4 of 5 fail (mutation check);
+  - unit/static/behavior: 1522 passed, 58 skipped.
+- **Deploy note:** production needs firmware that sends `X-Kiosk-Token`. Set the bridge only for tokenless hardware.
 
-- PR #44 merged as `88b32a0` from tested source `8e04f31`, independent worktree
-  `mesflow-issue40`. Resolved the main handoff conflict without dropping the
-  report assistant notes. Full push CI `38026075761` and PR CI `38026078032`
-  both passed: **1,997 Python/PostgreSQL + 598 browser passed, 31 skipped**.
-  Focused suite: 43 Python + 8 Playwright; independent review findings resolved.
-- Familiar questions render immediately in the browser, with no gateway call.
-  Fourteen reviewed public topics cover Vietnamese/accent-free questions,
-  active workers, multi-operation sessions, employee Excel, progress checks,
-  quantities and missing plans. Explicit compound clauses preserve both intents.
-  Kiosk facts were checked against actual code: new OP starts on scan, existing
-  OP QR selects a session; setup sessions skip quantities.
-- Complex public questions show relevant FAQ first and an explicit AI opt-in
-  preview. Only public topic IDs + fixed intent + consent leave the browser;
-  server reconstructs that public question and retrieves approved excerpts.
-  Raw text, identifiers, page context, history, sessions and business data never
-  reach the gateway. Generated text requires validated JSON, source citations,
-  safe vocabulary and actual approved provider; invalid output stays FAQ.
-- Shared `/support/assistant.js` exposes `MESFlowSupport.match/faq/deeper/topics`
-  for #39; the same helper is embedded in the landing so FAQ survives outages.
-  `/support/knowledge#id` exposes the public evidence. Legacy `{topics:[id]}`
-  remains compatible and returns immediate `mode=faq`, with `topic_ids` intact.
-  The .385/bf15a04 widget assets were exercised in an anonymous harness against
-  the real support endpoint: 791ms end-to-end, correct FAQ and omitted cookies.
-  This is NOT an authenticated app test or a claim .385 is still deployed.
-- Nine-second wall deadline, nonblocking input, obsolete-response cancellation,
-  two bounded workers, in-flight dedupe, five-minute cache, six AI requests per
-  minute/IP, 20 upstream attempts/hour and 30s failure cooldown. Route check is
-  cached five minutes; actual provider validated on every completion. No mock,
-  Claude, paid/auto route or new gateway configuration. Internal-only metrics
-  contain aggregate counts and rolling p50/p95, no prompts or identifiers.
+## Current handoff — DEV snapshot sanitizer + preflight (mesflow#64, PR #65 merged)
+- **2026-12-03 — #66 merged** as `824ac3bdb593fe9b4acc28423c73f90928ddb4f0` (squash; tree identical to the reviewed `3b2011f`).
+  - **CI gap closed:** branch `agent/claude/dev-snapshot-docs-scan-64` makes `Dockerfile.test` copy `docs/` and the root `*.md`. Before this, the Markdown scan and runbook test passed vacuously in CI.
+  - **Scan coverage:** the scan now reads ``` and ~~~ fences (closed only by the same marker, at least as long, or EOF) and 4-space/tab indented blocks. Prose and inline code are still not scanned.
+  - **Guard:** `test_ci_image_carries_the_markdown_the_scan_reads` pins the `COPY` lines.
+  - **Verified on the disposable `mf64c` stack:**
+    - full unit/static in the CI-layout image: 1475 passed, 58 skipped; 2 failed, both `test_autologin_guard_unit`, which needs a DB;
+    - integration with QR, offline, snapshot and resolve: 610 passed, 1 skipped;
+    - mutations caught: the old backtick-only regex fails 6 fence tests, and dropping `COPY docs` fails the COPY guard.
+  - **Prepared refresh artifact (not executed):** `/home/dell/workspace/task-artifacts/dev-snapshot-refresh-824ac3b/`, containing `REFRESH-PLAN.md`, the image tar `mesflow-app:dev-snapshot-guard-824ac3b`, the scripts, the runbook and `SHA256SUMS`.
+  - **Rehearsal:** the full runbook ran on disposable data plus a scratch copy of `compose.dev.yml`. Staging PASS; activation BLOCKED before `new-install`/`reset-password` and READY after; the diff is exactly the 2 URL lines; the backup is 0600. The real compose file and the live DB checksums were unchanged, and DEV was not restarted.
+  - **Remaining:** steps 6–7 (`new-install`/`reset-password`, activation, restart) wait until the ESP soak ends. #64 stays open until a real guarded refresh is verified.
+- **Merged:** PR #65 merged 2026-12-02T14:51:47Z as `4c7a6a87e415c91ba941467d66c377fa24395de7` (head `5471db2`, merge pinned to that head). CI on `5471db2` passed (runs 46896848973, 46896836220). workspace-dc reviewed the incremental change (docs only) with no finding. Follow-up branch `agent/claude/dev-snapshot-activation-gate-64` adds `scripts/dev-snapshot/activate-dev-snapshot.sh`. It runs the activation gate, and only on PASS rewrites the compose `DATABASE_URL`/`WORKSHOP_DATABASE_URL` database name after a backup, with no restart. It also adds `tests/test_dev_snapshot_activation.py`: a fake-docker script test, plus a static scan that fails on any committed ad-hoc sanitizer. It flags any `'DEV-WORKER-` SQL literal, a `dev-admin` rename, or a `DEV-` employee rewrite outside the codified SQL. It covers code, extension-less `scripts/` files, executable Python (docstrings stripped), and fenced blocks in Markdown. Following workspace-dc's review of `b4bc9c5`, the URL rewrite is anchored on the authority, so a slash in a query string cannot give a false READY. Quoted, list-form, single-URL and mismatched compose files are refused with exit 3 and a reason. The backup is 0600. Without `docs/` in the CI image, the runbook test skips.
+- **Post-merge validation (image `mesflow-app:main-4c7a6a8` built from the merge commit, disposable `--network none` tmpfs copy of DEV):**
+  - The staging name guard refused `mesflow-dev-postgres` (exit 3).
+  - The staging gate PASSED: 26/26 canonical employees, 1,246 operations (287 non-ASCII), operation md5 unchanged.
+  - Activation FAILED before `new-install`/`reset-password` (`DEV_ADMIN_PASSWORD_NOT_SET`, `INSTANCE_NOT_VERIFIED`) and PASSED after.
+  - `INSTANCE_ID_NOT_ISOLATED` was raised when the source id equals the current id, and one bare `DEV-WORKER` badge raised `SYNTHETIC_QR_NOT_CANONICAL`.
+  - Live DEV read-only gate PASSED: 0 failures, 0 warnings. All 572 PO6391 operations resolve by legacy QR and OPID, including all 287 Unicode ones. Live md5 is unchanged, readiness is 200, and DEV was not restarted (still image `dev-71.0.0.398-b7e1923`).
+- Original branch `agent/claude/dev-snapshot-qr-guard-64` off main `b7e1923`. **Root cause:** the 2026-12-01 DEV refresh sanitizer was an uncommitted inline psql heredoc, run in a tmpfs staging container (Codex session `01a220ff…`, committed run 2026-12-01T01:44:09Z). It caused three regressions:
+  - bare `qr='DEV-WORKER-'||id`, so kiosks returned UNKNOWN_QR;
+  - the admin was renamed `dev-admin`, so login failed;
+  - a random instance id/binding with no DEV secret, so identity was UNVERIFIED and kiosk approval and OTA failed closed until a manual `new-install`.
+- **Codified sanitizer:** `scripts/dev-snapshot/sanitize-dev-snapshot.sql`.
+  - `qr='WF|EMP|'||employee_no`; `employee_no` is `DEV-` plus the id padded to at least 5 digits, never truncated.
+  - A single `admin` with an unusable hash.
+  - Operation code and QR are never touched.
+  - A closing assertion raises and aborts the transaction.
+- **Wrapper:** `scripts/dev-snapshot/sanitize-and-verify.sh`.
+  - The staging gate records the source instance id, sanitizes in one transaction, then runs `verify-dev-snapshot`.
+  - `--verify-only` is the activation gate: `verify-dev-snapshot --activation` with `MESFLOW_INSTANCE_SECRET` and an optional `SOURCE_INSTANCE_ID`.
+  - It refuses non-staging containers and runs the image with `--entrypoint python`.
+  - Runbook: `docs/dev-snapshot-refresh.md`.
+- **Read-only checks:**
+  - `services/snapshot_qr_guard.py` (CLI `verify-snapshot-employee-qr`) compares the stored qr, the label payload, offline `workers[].qr` and `resolve_employee_id`. It includes inactive rows, checking only the stored qr and label for them.
+  - `services/dev_snapshot_preflight.py` (CLI `verify-dev-snapshot`) adds operation lookup (OPID plus legacy/Unicode; a mis-map fails, an unresolved legacy QR warns), one active `admin` (activation: real password), and identity (activation: VERIFIED and id differs from source). It never calls `instance_identity.current()`, which writes on first bind.
+  - The label SQL is single-sourced in `qr_identity.employee_badge_payload_sql`, with output unchanged.
+- **Verified 2026-12-02 (local stack `mesflow-qrg64`, explicit subnet override because Docker's pool is exhausted):**
+  - Unit/static 1441 passed, 60 skipped. Related integration 103 passed. New guard tests pass.
+  - Mutations caught: `DEV-WORKER` qr, `lpad(id,5)`, a sanitizer that rewrites operation qr, a guard that skips inactive rows.
+  - Disposable copy of the DEV snapshot: staging PASS; 1,246 operations (287 non-ASCII PO6391) resolve, operation code/qr md5 identical before and after. Activation FAIL before `new-install`/`reset-password`, PASS after. Isolation FAIL when the source id equals the current id.
+  - Live DEV `mesflow_snapshot_dev_20261201`, read-only activation gate with the DEV secret: PASS; employees, `system_meta` and users md5 unchanged; readiness 200.
+- **Review:** workspace-dc reviewed `629aed6` with no blocker; findings (lpad truncation, inactive rows, PGPASSFILE) are fixed in the follow-up commit.
+- **CI:** `d71ecf9` passed: PR run 46891452428 and push run 46891437397 SUCCESS (unit 464/11 skipped, static 1036/52, behavior 45/2, PG/API 685/3, Playwright 617). workspace-dc re-review: no blocker.
+- **Remaining:** The preflight ships only in images built from `4c7a6a8` or later (`.398` lacks it). The next DEV refresh must follow the runbook, including step 6 `activate-dev-snapshot.sh` once the follow-up PR merges. Restarts must wait until the ESP soak ends. mesflow#64 stays open until a real refresh has gone through the codified scripts. Nothing was done to production, firmware, USB/OTA or the kiosk catalog.
 
-### Observed live latency and limits
+## Current handoff — Operation QR identity / clone safety
+- Operation QR identity fix merged in PR #63 at `fa8f54761b318e039e0900025bf874e92cabdb9c` (`71.0.0.398`); feature commit `6a2c9f500d3b134063b75d6e20e6fabd203aee01`. Exact `pull_request` CI run 46375292794 passed; GitHub reports no branch protection/review requirement. Release artifact built and deployed to the verified `PRODUCTION_TEST` target on 2026-11-30; receipt `/opt/mesflow/deploy-state.json`. Private evidence checkpoint: `/home/dell/workspace/task-artifacts/operation-qr-63-20261130.md`.
+- New Operation labels use `WF|OPID|<operations.id>` through `printable_qr_payload_sql`; stored `operations.qr` stays unchanged. Legacy exact QR lookup remains; `WF|OP|` requests may match only the exact ASCII projection of a stored non-ASCII legacy QR. Exact-vs-alias collisions and multiple aliases reject as ambiguous. Migration `0059_operation_legacy_qr_ascii_alias_index` adds a non-unique expression index; it does not rewrite production rows.
+- `resolve_operation_id` now applies supplied `part_id` and `production_order_id` filters to OPID as well as legacy QR. Excel imports remap a copied OPID to the new inserted row ID and reject an OPID that disagrees with an existing row. `TemplateTreeRepository.instantiate` in `app/mesflow/db/repositories/master_data.py` snapshots template rows, then inserts each operation with `RETURNING id`; it never copies a template/source `operations.id`. Same template Part and OP01/OP02 keys clone to distinct rows and QR IDs. Generated business codes remain PO/Part scoped under the existing global `operations.code` unique constraint.
+- Read-only VPS check via `mesflow-test` at 2026-11-30: `public.operations.id` is PRIMARY KEY; default is `nextval('operations_id_seq')`, not an identity column. `max(id)=4151`, sequence last value 4151 with `is_called=true`, next 4152, so sequence is ahead. This proves uniqueness within this PostgreSQL database only; independent databases do not share a global ID namespace. `pg_dump`/`pg_restore` preserve sequence state as part of normal full database backup/restore; no production sequence changes were made.
+- Isolated stack `mesflow-opidqr-20261130`: 122 PostgreSQL/API integrations passed, QR catalogue E2E 11/11, stale QR assertion fixes 3/3, router-export unit 1/1. Exact PR-head CI run 46375292794 passed on 6a2c9f5: unit 436/11 skipped, static/package 1,012/52 skipped, behavior 45/2 skipped, remaining PostgreSQL/API 679/3 skipped, Playwright 616/4 skipped. Migration 0059 downgrade to 0058 removed only its expression index; re-upgrade restored it. Backend offline sync resolves OPID and legacy payloads, but current ESP offline cache stores and exact-matches only the legacy `qr` string; OPID labels are not yet verified offline. Track a separate firmware/cache update; no firmware was flashed.
+- Postdeploy readiness: healthy `.398`, commit `fa8f54761b31`, migration `0059_operation_legacy_qr_ascii_alias_index`, role `PRODUCTION_TEST`; deployment receipt records previous `.397` digest. Read-only GETs for OPID 3730/3732, exact legacy OP01/OP02, and damaged ASCII projections all returned HTTP 200 with matching IDs; unknown returned 404. Production collision scan found zero alias/QR/code collision groups. No business rows changed. USB provisioning remains OFF. One physical M910 scan of a newly generated short OPID label is still needed to complete hardware acceptance.
 
-- BEFORE on TEST: known FAQ uncached **18,304ms / 16,363ms**, cached **802ms**.
-- AFTER on https://mesflow.net/: **90 browser measurements** (six questions,
-  five repetitions, three viewports), submit → next painted frame after page
-  load: p50 **14.4ms**, p95 **15.1ms**, max **15.2ms**. First-question samples
-  (n=18): p50 14.3ms / p95 14.9ms; repeats (n=72): 14.4ms / 15.1ms. These are
-  local FAQ timings, not AI or initial page-load timings. Zero `/support/chat`
-  or business `/api/*` requests during FAQ questions.
-- AI caveat: one real extended diagnostic produced valid contextual Gemini
-  prose in **17,768ms**. Subsequent diagnostics were slow, unavailable or rejected
-  by output validation. Do NOT describe the AI path as reliably fast or fully
-  live-validated for successful generation: public browser opt-in timed out at
-  **9000.8ms server / 9852.3ms client**, then two requests returned cooldown FAQ
-  in 368.7/384.6ms client time. FAQ was already visible in 12–20ms. No real AI
-  cache hit was observed; cached-AI logic is covered by isolated tests only.
-- Internal metrics immediately after smoke/E2E: FAQ 5 (known-topic 2, timeout 1,
-  unavailable 2), upstream attempts 1. Browser-local FAQ samples deliberately do
-  not increment server counters. Gateway #62 / PR #63 owns the separate
-  `mesflow-fast` route; its reported DeepSeek hold and Gemini fallback explain
-  the current latency. Keep #40 open for that successful real-AI follow-up.
-- Public E2E at 1366/390/320 passed: no overflow/page errors, fully visible opt-in,
-  privacy/unknown/pricing refusal, input remains enabled, source/helper/report
-  routes 200. Anonymous `/app` → 302 `/login`; `/api/auth/me` → 401. No login,
-  logout, real report query/download or business-data action was performed.
+## Handoff — Private operational ML anomaly adapter, PR #48 (2026-12-04 refresh)
+- `app/mesflow/ml_ops` is a separate opt-in worker + loopback read-only API; it is not imported by app startup, routes, compose or existing services, and is off by default. No frontend route; do not publish its endpoint.
+- Reads only approved CLOSED PRODUCTION sessions through a dedicated reader role (`scripts/ml-ops-reader.sql`); sends numeric matrices (no MES identifiers) to the ML Engine on 127.0.0.1:18788. Synthetic-only accuracy evidence: `docs/evidence/ml-ops-anomaly-hp-20261011.md`.
+- 2026-12-04: `main` merged into the branch (only this file conflicted); not deployed anywhere.
 
-### Exact rollout and rollback
+## Current source and runtime
+- Current application release source: PR #63 merge commit `fa8f54761b318e039e0900025bf874e92cabdb9c`, version `71.0.0.398`; feature commit `6a2c9f500d3b134063b75d6e20e6fabd203aee01`. Previous `.397` source `b50760964dbf247cf54aaf4e252a102a32b344a2` is retained as the rollback version. PR #50/#52 remain closed; no refs/history were deleted.
+- `https://mesflow.net` is served by the verified `PRODUCTION_TEST` target. It now reports healthy `71.0.0.398`, source `fa8f54761b31`, Alembic head `0059_operation_legacy_qr_ascii_alias_index`, image digest `sha256:4a4657076b5ccdc1015990490f4d57daee48fbf13ce0af13c8370ea6ee9fe785`. No separate `PRODUCTION` target was verified or deployed.
+- PR #60 reconciles the exact deployed `.396` tree with #57/#58/#59, keeps deployed migration `0057_kiosk_display_number` and appends USB provisioning as `0058_kiosk_usb_provisioning`. USB stays disabled: `MESFLOW_KIOSK_PROVISIONER_TOKEN_SHA256` and UUID allowlist are unset; USB status responds 503. Do not enable or configure production credentials without staged hardware acceptance.
 
-- Verified target: TEST `vps-78ae7aec`, `148.113.207.13`, ready role
-  `PRODUCTION_TEST`. Support image **`mesflow-public-support:issue40-8e04f31`**,
-  image ID `sha256:0c7f3fe0baf002a3a68f2e8528598a6b476db6076f491cf47dd80eb7cf83ee3d`.
-  Only support compose under `/opt/mesflow/public-support` was recreated.
-  No published port; existing root-owned secret env was preserved.
-- Patched only exact `/support/chat`, `/support/assistant.js` and
-  `/support/knowledge` nginx locations. Other routes, including reports/app,
-  remained byte-for-byte unchanged. Drift checked before replacement; config
-  written in place and nginx validated/reloaded without recreation. Synchronized
-  BOTH host and current-container welcome.html. HTML SHA256:
-  `8c3a94096f1a49dbfa43e50525f3f3d42fe3a4a79deb1f3f4aec8da28d19d194`.
-  Nginx SHA256: `7691be53aef78d4c6123e4bab735d706f6f96cd13984eb6dc256da71543bcdea`.
-- Concurrent sessions changed app/report versions BEFORE this rollout. Snapshot
-  and postcheck confirmed this rollout preserved app `.383` / `4fb2882`, image
-  `sha256:680d8db3…`, started `2026-10-10T05:02:49.770611972Z`, and report assistant
-  `7e39f2c`, image `sha256:59e7b486…`, started `2026-10-10T05:18:47.377338807Z`.
-  Do not restore .385 or overwrite the current integration app from this branch.
-- Rollback: `/opt/mesflow-gateway/rollback/issue40-20261010T052810Z/` contains
-  nginx.conf, both prior welcome copies and the prior support-image env. Restore
-  support `.env` and start ONLY support compose; restore both HTML copies and
-  nginx config IN PLACE, validate/reload. Never recreate app/report/DB. Coordinate
-  future helper-dependent #39 UI before removing the helper routes in rollback.
-- Shared widget handoff: #43 comments describe the new contract and the raw-static
-  root constraint. Do not deploy an unrendered Jinja `{% include %}` as nginx's
-  static welcome.html. #45 owns private precomputed snapshots and #62 owns the
-  dedicated gateway route; neither belongs in this public KB endpoint.
-- Evidence on HP: `/tmp/mesflow-issue40-evidence/`: `before.json`,
-  `live-measurements.json`, `live-ai.json`, `legacy-widget.json`, screenshots,
-  CI logs/JUnit, immutable archive+hashes, deployment script/log and live-state.
-  Contract/build/rollback details: `services/public-support/README.md`.
+## Recovery, release, and rollback evidence
+- Exact former `.396` source: commit `9a128a9cfa27077bcc75ae2b35f2a55191b2858e`, tree `b33172e7363e5da0b3deead1764e518d09abeb73`, local-only ref `recovery/production-71.0.0.396-9a128a9`. Do not push this ref to public origin; the recovery tree contains employee/PO identifiers in golden screenshots. Verified `.396` deploy ZIP SHA-256: `30a5bc6d1efcb70bf446322f3b675057f9996f9cf309728051af66d6b0fd4283`.
+- `.397` artifact was built from exact main SHA `b50760964dbf247cf54aaf4e252a102a32b344a2`: image ID/digest `sha256:aefe3f874f9ffc520c049f612f3fade6f0f5b764600245c5642a836d72eeb96d`; Alembic head `0058_kiosk_usb_provisioning`; ZIP `/home/dell/workspace/mesflow/artifacts/releases/71.0.0.397/MESFlow_71.0.0.397.deploy.zip`, SHA-256 `c7bc7a7ad6d2972e9071a522d54cee20418181348bee15b2555574242a9f510b`. `image-info.json`, `release.json`, `PROMOTION.json`, and `deployment-receipt.json` record source and runtime state.
+- The prior `.396` image digest `sha256:12bf6be06895dff8d4b5f80b825d3b1b9332c785de37d5b7e470303e13dcd9f6` is retained on the VPS as the recovery image. A clone restored from the `.396` backup passed migration `0057 → 0058`, verified all 7 new kiosk USB columns and the MAC index, downgraded to `0057`, started the exact `.396` image healthy at `0057`, then re-upgraded to `0058`. Employees/work sessions/POs/kiosk counts remained `26/298/12/27` throughout.
+- A fresh private predeploy backup (mode 0600) passed the official restore drill at `0057` (69 public tables, 298 work sessions, 26 employees) and is marked `.verified`. Its path and checksum remain in the restricted release checkpoint; do not copy the dump or its metadata into the public repository.
+- Deploy used `scripts/deploy-remote-test.sh` at `2026-11-29T00:05:10Z`; health, public and local readiness, exact image ID, DB readiness, `/api/kiosk/v2/health` (200), PO row count and migration head passed. There were zero open work sessions before deploy. The deploy changed only the app service; the DB and nginx were not recreated.
 
-## Secure natural-language report assistant — 2026-10-10 (live TEST)
+## Verification and retained work
+- Full local ProjectFlow gate on the tree-identical PR head `88227d6`: unit 436 passed/11 skipped; static/package 1,012/52; behavior 45/2; PostgreSQL/API integration 672/3; Playwright 616/4; `TEST PASS`, exit 0. Exact-head CI runs `46199373314` and `46199370441` passed. Post-merge CI `46201897340` passed on `b507609`.
+- The `.398` release smoke ran migration + boot + readiness and kiosk v2 health. Remote deploy receipt at `/opt/mesflow/deploy-state.json` records successful app-only rollout at 2026-11-30T08:09:47Z, `.397` previous digest, migration `0058 → 0059`, and matching image digest. Postdeploy public and DB checks passed. USB status remains disabled/503.
+- ESP firmware main remains `5.6.17` (`8687c97a5fc25da3b15c76db9d0e1c94c8fa86ec`); artifacts are under `/home/dell/workspace/task-artifacts/po6391-diagnosis-20261128/firmware-main-5.6.17-8687c97/`. No flash/pilot occurred. JC4827W543 remains inactive: no verified NV3041A driver, wiring, flash/partition receipt, or target identity/idle/backup/rollback set. Do not use an ES3C28P/ILI9341 binary for it.
 
-- Separate `services/report-assistant` service, root chatbot link → `/reports`.
-  No MES app replacement, DB credentials, migrations or business writes.
-- Anonymous exports are fixed, clearly marked DEMO samples only. Authenticated
-  preview/download revalidates current MES session and RBAC using existing APIs.
-  Five report types: employee productivity, PO progress, Operation output,
-  planned versus actual, exceptions. Filters: explicit dates, numeric PO,
-  Operation and employee IDs; missing fields require confirmation in the UI.
-- AI Gateway sees only public report-type/period enums, never raw questions,
-  entity IDs, report data or sessions. Validated classification only, no SQL.
-  Real non-queued/non-Claude route and provider checked; labeled rules fallback.
-- Sources are fixed authorized GET endpoints; exceptions use session detail,
-  NOT the existing auto-mutating `/api/session-exceptions` endpoint. Report
-  notes distinguish session-start/end date semantics and current PO totals.
-- Excel/CSV export exact preview, source/filter metadata, formula-safe cells,
-  browser SHA-256 checks; PDF via browser Print only. Snapshots bound to user,
-  expire in 5min, max 3 downloads; role/permission checked again. Audited grants
-  fail closed if audit cannot be written. Date/row/size/time/rate limits apply.
-  This is a single-workshop backend, not a newly introduced tenant model.
-- Focused security/projection/export tests and mocked mobile/browser tests added.
-  Full limits, API semantics, deploy/rollback instructions: see
-  `services/report-assistant/README.md`.
-- **Live on TEST 2026-10-10:** root support links to `/reports`. Anonymous
-  reports are DEMO only; authenticated users can preview/export all five types
-  through the existing authorized APIs. Native PDF is NOT deployed: the current
-  button is explicitly browser Print/Save PDF, not a downloadable server PDF.
-- PR #35 merged as `233ca3f` after BOTH full CI runs 38023284317 and
-  38023287805 passed: 1,979 Python/PostgreSQL tests (27 skipped), 594 browser
-  tests (4 skipped). Schema guard PR #38 merged as `987c249` after 37 focused
-  tests on the merged-main tree. Its full PR follow-up run 38024166013 then
-  passed (1,981 Python/PostgreSQL, 594 browser); the duplicate push run was still
-  active at handoff. Mobile table readability PR #41 merged as `3f1e85f`, source
-  `21524bf`, after all 4 report Playwright tests passed (1366/390/320px and
-  expired session). Columns scroll in a named keyboard-focusable region;
-  print sizing stays flexible. Full follow-up CI is separate from these results.
-- Live browser checks on the final image: anonymous DEMO and authenticated
-  Operation output at 1366×844 and 390×844; real Gateway intent responses and
-  explicitly cached responses; the final authenticated desktop intent used
-  labeled rules fallback, while mobile returned a fresh real Gateway result.
-  Confirmed filters, API-equivalent rows, valid
-  Excel/CSV, browser SHA-256 checks, no page errors/overflow, and login CTA back
-  to authenticated `/app`. Other four types compared against their original
-  authorized GET sources, including Part planned quantity and exact date/ID
-  filters. The selected live exception sample was empty; nonempty exceptions
-  are covered by the projection tests. Anonymous live preview and downloads
-  of authenticated snapshots return 401; malformed report types and tenant
-  overrides return 400. Non-admin denial/revocation and cross-user ownership
-  are tested with isolated API fixtures, not fabricated production accounts.
-- Audit verification matches the actual downloaded hashes to
-  `REPORT_DOWNLOAD_GRANTED` records. No rows/raw prompts/secrets in the audit.
-  Root regression checks at 1366/390/320px returned 200, protected `/app` 302
-  to login and `/api/auth/me` 401; all root chat rechecks used verified cached
-  Gemini. An initial transient support request fell back to FAQ; the subsequent
-  browser run passed. Earlier uncached Gemini evidence is in the root handoff below.
-- Deployment: isolated `mesflow-report-assistant:21524bf`, digest
-  `sha256:3a7faa5ef37e043bde64d2e820fa24f587f07a2e95899680eddc7f1d4c05f88c`,
-  compose `/opt/mesflow/report-assistant/compose.yml`, no host port, network
-  `mesflow-edge`. Same dedicated server-only key env as support; audit directory
-  `/opt/mesflow/report-audit` is 0700/65534 and has daily logrotate. Actual nginx
-  config `/opt/mesflow-gateway/nginx/nginx.conf` SHA-256
-  `71a57ef3b6986d3196c23ca8ec4838ff628619e231861c19e39609d1c4a624d7`.
-  Both static landing copies were synchronized. MES app STILL runs e66587f /
-  71.0.0.381, original digest/start time; support image/start time also unchanged.
-- Rollback: `/opt/mesflow-gateway/rollback/report-assistant-20261010T0410Z/`
-  contains pre-report nginx and BOTH welcome copies. Restore config in place,
-  restore both HTML files, validate/reload nginx, then stop only report compose.
-  Keep audit files. For a report-image-only rollback use `039af2b` (same backend,
-  before the CSS accessibility fix). Restarting reports expires its snapshots.
-- Evidence on HP: `/tmp/mesflow-root-evidence-20261010/`, including
-  `live-report-browser.json`, `live-report-api.json`, `live-report-audit.json`,
-  root browser JSON, CI logs, final runtime inspection and private screenshots.
-  Never commit authenticated evidence/session files or gateway credentials.
-- P0 Report Engine belongs to Dell PR #34 (XlsxWriter/WeasyPrint), still separate
-  from the isolated assistant. Review findings posted there: one-sided dates
-  bypass the 366-day cap, and synchronous PDF rendering needs bounded resource
-  admission. Integration with the running refactor line also conflicts in
-  employee-productivity.js: preserve the P3 report layout and add the PDF button
-  there, never replace TEST with plain main. No backend/PDF deployment or native
-  host package installation was performed here. Coordinate deployment ownership
-  on PR #34 before changing the MES app. Issues #39 (chat inside `/app`) and #40
-  (faster/useful public answers) are separate active work, not part of this report
-  rollout; public support behavior was not changed by the report service.
-
-## Public root support + real AI Gateway — 2026-10-10 (implementation)
-
-- `/` renders the public landing with login CTA (`/login?noauto=1`) and
-  compact “Hỏi MESFlow” dialog. `/app` remains protected; `/login` still
-  redirects valid sessions to `/app`. Auth/session/RBAC code is unchanged.
-- Grounding: approved public facts embedded in `welcome.html#support-facts`,
-  sourced from landing workflow/features/FAQ, isolated demo, and verified
-  380/381 Excel and active-worker behavior below. Browser matches questions
-  to topic IDs. ONLY those IDs cross the public support endpoint; raw visitor
-  questions/history/cookies/customer data never go to the gateway. Unsupported,
-  pricing/contact/private questions get curated fallback without an AI call.
-- `services/public-support/server.py` is a standalone Flask service with no
-  MES imports, DB, session secret, tools or business API access. It loads the
-  same approved facts from the HTML. AI selects allowed fact IDs; arbitrary
-  model prose is rejected, so it cannot add unverified pricing/contact claims.
-- Gateway verified: HP-local `127.0.0.1:8788` and the old repoport prefix are
-  mock-only. User approved the REAL `https://ai-gateway.mesflow.net/v1` on m910.
-  Authenticated models/config confirm `facebook-chat` is non-queued and uses
-  only grok-web/gemini-web/deepseek-web. The service checks those candidates
-  before each uncached call and rejects mock/Claude or unknown actual providers.
-  A real non-streaming probe returned HTTP 200, Gemini, `{"topic_ids":["excel"]}`
-  in 15.2s. Dedicated client key name `mesflow-public-support-test-20261010`,
-  key ID `3e5491064a61`; the secret stays outside source/browser in a 0600 env file.
-- Request controls: 300 characters locally, 256-byte server body, strict JSON
-  schema (1–2 approved topic IDs), origin check, 6 requests/minute per gateway
-  client IP, 20 upstream attempts/hour globally, 2 in flight, 20s completion
-  timeout + 4s model check, 26s browser timeout, 60s failure cooldown, 5min cache.
-  One gunicorn worker preserves these process-local budgets; restart resets them.
-  UI labels fresh AI, cached AI, and FAQ fallback separately. No conversations
-  are stored. The existing Cloudflare analytics beacon is separate.
-- TEST rollout is static HTML + separate support container only: do not replace
-  the live MES application image. `scripts/prepare-public-root-nginx.py` adds
-  exact `/` and `/support/chat` locations in HTTPS; HTTP root redirects HTTPS.
-  Support forwards neither Authorization nor Cookie, strips Set-Cookie, and
-  overwrites client-IP. No public support container port. Other proxy blocks
-  remain byte-for-byte intact. Existing nginx compose has a future read-only
-  showcase bind; synchronize BOTH host HTML and current container HTML.
-- Verification: focused Python suite 46 passed; browser coverage exercises
-  1366/390/320px, keyboard, reset, text-only rendering, fake gateway/outage and
-  payload privacy. These mocked browser checks are NOT proof of live AI.
-- **Live verified 2026-10-10 11:19 ICT:** https://mesflow.net/ returns 200 at
-  the root URL. Public browser checks at 1366×768, 390×844 and 320×568 passed
-  without overflow, page errors or business API requests. First Excel response
-  was `mode=gateway`, actual provider `gemini-web`; the next two were explicitly
-  `gateway_cached`. This is real public E2E evidence, not a mocked response.
-- Anonymous `/app` remains 302 → `/login`; `/api/auth/me` remains 401; manual
-  login form works. An existing authenticated mobile session opened the root,
-  followed the login CTA to `/app?page=overview`, and retained API authentication
-  with no page errors. Do not logout the verification account: that can revoke
-  other sessions. No authentication implementation was changed.
-- Merged PR #32 (`374ecfa`, source `df7f048`) after full CI run 38022215529:
-  1,944 Python/PostgreSQL passed (27 skipped), 590 browser passed (4 skipped).
-  The original 20-minute gate timed out; job limit is now 40 minutes and
-  Playwright artifacts use their own directory so they do not erase JUnit files.
-- Actual nginx found a runtime-only alias problem during first live check:
-  exact `/` plus a file alias appended `index.html` and returned 500. The original
-  gateway config was restored while correcting it. PR #36 (`1d88af2`, source
-  `7dfa87e`) replaces that alias with an INTERNAL rewrite to the already working
-  exact `/welcome` static location; the browser URL remains `/`. Corrected route
-  was first exercised by a separate loopback nginx process in the real container
-  (response hash equals welcome.html), then 46 focused tests, merge, reload, and
-  the public browser checks above. Full follow-up CI also runs on PR #36.
-- TEST only: `vps-78ae7aec`, `148.113.207.13`, ready role `PRODUCTION_TEST`.
-  Support image `mesflow-public-support:c034ae4`, digest
-  `sha256:10b3b030a922b480fbc94128546cc2675e6d611fb0e18acdbb9e60b7792bb4a6`;
-  isolated compose `/opt/mesflow/public-support/compose.yml`, key env
-  `/opt/mesflow/public-support.env` (root 0600). No published support port.
-  The MES app STILL has version 71.0.0.381, image `sha256:d4786d47…`, and start
-  time `2026-09-30T10:06:11.689145751Z`: it was not restarted or replaced.
-- Root rollback: `/opt/mesflow-gateway/rollback/root-support-20261010T0335Z/`.
-  Restore nginx.conf IN PLACE and both welcome HTML copies, validate/reload;
-  stop only the support compose if retiring it. Never recreate the MES app.
-- HP evidence: `/tmp/mesflow-root-evidence-20261010/` contains CI logs, immutable
-  image archive, corrected nginx config, deployment scripts, live browser JSON
-  and screenshots. Authenticated evidence and temporary session/key files are
-  private; never commit them. See the report assistant handoff for its separate
-  rollout; a healthy support endpoint does not imply reporting is deployed.
-
-## Public landing live on TEST — 2026-10-10 09:00 ICT
-
-- **Live:** https://mesflow.net/welcome and https://mesflow.net/demo, both HTTPS
-  200 (previously `/welcome` was 404). Source: PR #30 + PR #31 landing refresh
-  `1c8111418d534fcf9e5adcb4bbddf445160d76f5`, with `c3675f6` removing the
-  unverified Facebook contact link. Only the internal demo CTA is retained;
-  no phone/email/Zalo contact was invented.
-- Target verified over HP → SSH: `ubuntu@148.113.207.13`, hostname
-  `vps-78ae7aec`; `/api/system/ready` reports `PRODUCTION_TEST`. No connection
-  to `ssh-prod.mesflow.net`, DNS change, business-data write or migration.
-- Static rollout only: `/opt/mesflow/public-showcase/{welcome.html,demo_showcase.html}`.
-  The existing **container** `mesflow-nginx` serves exact `location = /welcome`
-  and `location = /demo`, restricted to Host `mesflow.net`, from
-  `/usr/share/nginx/html/mesflow-showcase/`. GET/HEAD only; no directory route.
-  Nginx config: `/opt/mesflow-gateway/nginx/nginx.conf`. Existing `/`, `/app`,
-  `/api`, kiosk and deploy-agent proxy blocks are unchanged.
-- Backup: `/opt/mesflow-gateway/rollback/public-showcase-20261010T0159Z/`
-  contains `nginx.conf` and `compose.yml` before this change. Updated the bound
-  nginx.conf **in place** (preserve inode), ran `docker compose config --quiet`
-  and `docker exec mesflow-nginx nginx -t`, then `nginx -s reload`; all passed.
-  No container was recreated. HTML was copied into the current container;
-  `/opt/mesflow-gateway/compose.yml` now declares a read-only bind mount from
-  `/opt/mesflow/public-showcase` to that same container path for future recreates.
-  Keep host HTML synchronized when refreshing the landing; application deploys
-  alone do not update this static override.
-- Backend unchanged: app container start time `2026-09-30T10:06:11Z`, version
-  `71.0.0.381`, commit `e66587f`, image `sha256:d4786d47…`, migration `0054`.
-- Verification: `pytest -q tests/test_showcase_public_routes.py`: **6 passed**.
-  Local and LIVE Chromium at **1366×768** and **390×844**: landing → demo CTA,
-  all four demo tabs, simulated scan completion and browser-only reset passed;
-  no JavaScript/console errors, no horizontal document overflow, **zero `/api/*`
-  requests**. The pages contain only fixed sample data. Public Cloudflare
-  injects its existing analytics beacon (`static.cloudflareinsights.com` and
-  POST `/cdn-cgi/rum`); this is not MESFlow API traffic, so do not claim zero
-  network requests. Origin HTML hashes equal repository files; public HTML
-  differs only by the edge-injected analytics script.
-- `/` and `/app` remain anonymous `302 → /login` (same as before), not a public
-  business dashboard. No authenticated app or real kiosk workflow was exercised.
-- SHA256: welcome `7572574ca59176366694e41d4ccc399eabc637389683656660b8d23540f5f442`;
-  demo `96c2a865c703040a7247804d54218e9c1ec85a2e6d50845c174655612f168425`.
-- HP evidence: `/tmp/mesflow-public-evidence-20261010/` contains local/live
-  screenshots, browser request/error reports, config before/after and the
-  deployment script. GitHub PR #31 is the source of truth for CI/merge status.
-
-Rollback (on **TEST VPS only**, no app restart or migration):
-```sh
-sudo sh -c 'cat /opt/mesflow-gateway/rollback/public-showcase-20261010T0159Z/nginx.conf > /opt/mesflow-gateway/nginx/nginx.conf'
-sudo cp -p /opt/mesflow-gateway/rollback/public-showcase-20261010T0159Z/compose.yml /opt/mesflow-gateway/compose.yml
-sudo docker exec mesflow-nginx nginx -t && sudo docker exec mesflow-nginx nginx -s reload
-```
-This removes both static overrides; the still-old backend will return 404 for
-showcase routes again. The inert HTML copies can remain for recovery.
-
-## Environments (as of 2026-09-29)
-
-- DEV = https://dev.mesflow.net → cloudflared `kiosk-local-test` →
-  `127.0.0.1:8310` → container `mesflow-dev-app` (compose project
-  `mesflow-dev`, `/home/dell/workspace/mesflow-dev/compose.dev.yml`, image
-  pinned in `/home/dell/workspace/mesflow-dev/.env` `MESFLOW_IMAGE`).
-  DEV currently runs the UI refactor line, so DEV images are built from an
-  integration of `refactor/ui-consolidation-20260928` + main (see Current
-  state). Never deploy a plain main image to DEV; it would wipe UI P0–P3.
-- TEST = "production test" = https://mesflow.net = VPS `vps-78ae7aec`
-  (148.113.207.13, `/opt/mesflow`, compose project `mesflow`, container
-  `mesflow-app` on 127.0.0.1:8080, SERVER_ROLE=PRODUCTION_TEST, DB =
-  Patroni `mesflow-patroni-test` reached as `postgres`; the old
-  `mesflow-postgres` container is exited and unused). Deploy ONLY with
-  `REMOTE_TEST_TARGET_FILE=<main checkout>/scripts/remote-test-target.env
-  REMOTE_TEST_SSH_CONFIG=~/.ssh/config scripts/deploy-remote-test.sh <ver>`
-  (bundle transfer; local image must be tagged `mesflow-app:<ver>`). Real
-  PROD (`mesflow-prod`, ssh-prod.mesflow.net) and the local
-  `mesflow-prodtest-*` pair are different targets and are not touched by it.
-- Version bump on main: `scripts/bump-version.sh <X.Y.Z.W>` then
-  `scripts/check-version-sync.sh`. Main hotfixes land as a fix commit + a
-  `chore(release): bump …` commit.
-
-## Current state (2026-09-30, after the Tổng quan active-only hotfix)
-
-- main = 71.0.0.381 (Tổng quan active-only, handoff below).
-- Refactor line = `e66587f`: merge of main `28070b9` into `6b7c545`. The only
-  conflict was a PROJECT_CONTEXT insertion; the overview code is identical
-  to main.
-- DEV runs `mesflow-app:dev-381-e66587f` (`.env` pinned; previous
-  `mesflow-app:dev-380-133cb22`, kept for rollback). `/api/system/ready`
-  → 71.0.0.381, commit e66587f, DEV.
-- TEST (mesflow.net) runs 71.0.0.381 since 2026-09-30 17:05 ICT: image
-  `mesflow-app:71.0.0.381` = the SAME image as DEV `dev-381-e66587f` (ID
-  `sha256:d4786d47…`, retagged, not rebuilt). It was deployed with
-  `scripts/deploy-remote-test.sh 71.0.0.381` → DEPLOY PASS.
-  `/api/system/ready` → 71.0.0.381, commit e66587f, PRODUCTION_TEST,
-  migration 0054 (no schema change).
-  - Rollback: `mesflow-app:71.0.0.380` (`sha256:22f12e07…`, commit
-    133cb22) is still on the VPS.
-  - DB backup before the deploy: VPS
-    `~/backups/mesflow-pre-381-20260930T100410Z.dump` (4.9 MB, 69 tables).
-  - Verified read-only on https://mesflow.net, P3 + legacy, 1366 + 390:
-    - 363 Operation rows; DOM == live API active lists, 0 mismatches;
-    - 13 Operations with finished-today workers in the API show no block
-      and no names;
-    - 0 active at 17:05, so 0 blocks;
-    - no JS errors.
-  - No TEST data was created: TEST has only 26 real employees and no test
-    accounts. "Active worker shown" is proven live on DEV with the identical
-    image.
-- 381 verification on DEV:
-  - Merged tree: static suite 1246 passed / 2 failed (baseline
-    `autologin_guard` ×2); Overview e2e 11/11.
-  - Public https://dev.mesflow.net Tổng quan, P3 + legacy, 1366 + 390:
-    225 rows, DOM == API active lists, no finished/placeholder text, no
-    JS errors (DEV had no active sessions at the time).
-  - Live sequence at 16:21 ICT via the real kiosk scan path: DEV-001 +
-    NV002 started on op 4 (6126-…-01-OP01) → Overview listed both (NV 2).
-    Finished NV002 (session #16, 0 qty) → only "Tho Dev" (NV 1). Finished
-    DEV-001 (#15, 0 qty) → no Hôm nay block. The API still returned both in
-    `today_worker_list`, so the data is preserved. DEV sessions #15/#16 are
-    CLOSED, 0 qty, note "DEV verify: Tổng quan active-only hotfix 381".
-- The PO header "Hôm nay" strip (day counts, no names) is intentionally
-  unchanged.
-
-- main = 71.0.0.380: kiosk hotfixes 377/378, the 379 detail export, and
-  380 (`2252e57` feature, `255b61f` bump), which REPLACES 379's export
-  menu with one-file Excel + print. Handoff below.
-- Refactor line `refactor/ui-consolidation-20260928` = `133cb22`: merge of
-  main `685de6d` (all fixes through 380) into P3 `57a71d8`. It no longer
-  lacks any main fix.
-- DEV runs `mesflow-app:dev-380-133cb22` (built from the integration worktree;
-  `.env` pinned, previous `mesflow-app:dev-kioskfix-37b1f79`, kept for
-  rollback). `/api/system/ready` → 71.0.0.380, commit 133cb22, DEV.
-- TEST (mesflow.net) runs 71.0.0.380 since 2026-09-29 ~10:05 ICT: image
-  `mesflow-app:71.0.0.380` = the SAME image as DEV's
-  `mesflow-app:dev-380-133cb22` (ID `sha256:22f12e07…`, retagged, not
-  rebuilt). `/api/system/ready` → 71.0.0.380, commit 133cb22,
-  PRODUCTION_TEST, migration 0054 (no schema change; migrate step was a
-  no-op). The script wrote `/opt/mesflow/deploy-state.json`.
-  - Rollback: previous image `mesflow-app:71.0.0.376`
-    (`sha256:170dd929…`, commit unknown) is still on the VPS. Set it in
-    `/opt/mesflow/.env` MESFLOW_IMAGE, then
-    `sudo docker compose --env-file .env up -d --no-deps mesflow`.
-  - DB backup before the deploy: VPS
-    `~/backups/mesflow-pre-380-20260929T030338Z.dump` (pg_dump -Fc, 4.6 MB).
-  - Verified on https://mesflow.net (Playwright, P3 and legacy mode,
-    1366×768 + 390×844):
-    - P3 "Năng suất" with tabs Nhân viên/Operation;
-    - exactly one "Xuất Excel" and one "In", no menu;
-    - one workbook: Tổng hợp + 18 employee sheets, 156 session rows, each
-      sheet's rows = its "Phiên hoàn tất";
-    - print dialog shows "In toàn bộ"/"In theo nhân viên";
-    - print-all: 18 sections, 18 page breaks, print() called;
-    - print-one: 1 employee;
-    - `/kiosk` 200; no JS errors.
-
-## Recent handoff — Tổng quan: active-only workers (2026-09-30, 71.0.0.381)
-
-**Ask.** Tổng quan must show only the employees with an active session
-on each Operation. When someone finishes they disappear on the next
-refresh; others on the same Operation stay; an Operation with nobody
-active has no "Hôm nay" block (no finished/empty placeholder). This is a
-display change only.
-
-**Change.**
-- New `app/mesflow/web/static/core/overview-active.js` (UMD, pure).
-  `MFOverviewActive.activeWorkers(row)` builds the list from
-  `row.active_worker_list` (OPEN sessions only, server-side):
-  - it drops any entry that is not OPEN, has `ended_at`/`closed_at`, or
-    has `session_count` <= 0 (defensive);
-  - one entry per employee (duplicates folded, earliest start, session
-    counts summed);
-  - the API row is never mutated.
-  `hasActiveWork(row)` = list not empty. It is loaded in `app.html` before
-  `pages/overview.js`.
-- `pages/overview.js`:
-  - `todayMetrics(x)` returns '' when there is no active worker.
-  - Otherwise the block lists only active workers (`.ov-worker.is-active`,
-    "Đang làm HH:mm"). The NV metric = active count ("Nhân viên đang làm
-    Operation này").
-  - Day metrics (phiên, span, Đạt/Lỗi/Sửa được, Làm, ĐM, So ĐM, pace) are
-    unchanged.
-  - `today_worker_list` (closed-today history) is no longer drawn on
-    Tổng quan.
-  - The PO-level "Hôm nay" strip (counts only, no names) is unchanged.
-  - The 60 s timer and the "Làm mới" load path are untouched.
-- Backend untouched. `active_workers_by_operation()` is already
-  `ws.status='OPEN'` + reportable, SETUP folded onto its parent OP, and
-  multi-OPEN folded. AUTO_CLOSED sessions are CLOSED, so they leave on the
-  next refresh. `today_worker_list`/`today` are still returned for
-  Operation detail, Dashboard theo ngày and reports.
-
-**Tests.**
-- New `tests/test_overview_active_only.py` (7): the projection under Node
-  covers:
-  - 2 workers → 1 finishes → the other remains;
-  - last finishes → no block;
-  - CLOSED/AUTO_SHIFT_END/ended/zero-session entries excluded;
-  - multi-session fold, no mutation;
-  - page/backend contracts.
-- New `tests/e2e/overview-active-only.spec.js`: refresh sequence at
-  1366×768 and 390×844, plus one employee active on 2 OPs and AUTO_CLOSED.
-  It FAILS on the pre-fix build (`dev-380-133cb22`: NV 3 ≠ 2) and passes
-  on the fix.
-- Updated the 2026-09-26/28 pins that required finished workers /
-  placeholder: `test_overview_active_workers_unit.py`,
-  `test_overview_today_activity_unit.py`,
-  `test_overview_today_minidash_unit.py`,
-  `e2e/overview-today-activity.spec.js`, `e2e/overview-today-minidash.spec.js`.
-- e2e, isolated (throwaway `postgres:17-alpine` + test-mode preview with
-  auto-login on 127.0.0.1:8319, both removed): 11/11 passed —
-  overview-active-only ×2, overview-active-workers ×3,
-  overview-today-activity ×3, overview-today-minidash ×3.
-- Static suite (`mesflow-aw0926-tests`): 1220 passed / 2 failed / 18
-  skipped vs main `3d185d8` 1218 / 2 / 13. The same 2 baseline-only
-  `autologin_guard` failures; +5 skips are the Node tests, which pass on
-  the host.
-
-**Release.** `8a98290` fix, `1ed9abd` bump 71.0.0.381, plus this handoff.
-DEV deploy / refactor-line integration: see Current state.
-
-## Recent handoff — Năng suất: one-file Excel + "In" (2026-09-29, 71.0.0.380)
-
-Supersedes the 379 "Chi tiết từng nhân viên" menu (`80c6ca0`/`c0b988e`, kept
-in history). The user changed the requirement: one Excel button, one file,
-plus printing.
-
-**Behavior.**
-- Screen buttons: exactly "Xuất Excel" and "In" (+ the existing "Làm mới").
-  There is no dropdown and no `mode` parameter any more.
-- "Xuất Excel" → `GET /api/reports/employee-productivity/export.xlsx`
-  (`from,to,search,department,team,employee_id,sort,dir`) → ONE workbook:
-  - sheet 1 "Tổng hợp": the summary, written by the same
-    `_write_summary_sheet()` as before. Verified cell/format/style-identical
-    to main's pre-hotfix summary export in 5 filter cases; only the sheet
-    title changed ("Năng suất nhân viên" → "Tổng hợp").
-  - one sheet per employee in the filtered list, in summary order, one row
-    per session. Columns: STT, Mã NV, Tên NV, Ngày, PO, Part, Mã OP,
-    Operation, Bắt đầu, Kết thúc, Thời gian thực tế, Sản lượng đạt, Lỗi,
-    Định mức (giây/SP), Thời gian định mức, % năng suất, Trạng thái / ghi chú,
-    NV xác nhận (signature, blank), Mã phiên. Header row 4, freeze A5,
-    auto-filter, date/`[h]:mm:ss`/`0.0%` formats, widths, A4 landscape.
-  - `employee_id` given → Tổng hợp + that employee's sheet only.
-  - sheet names (`employee_sheet_names`): "<Mã NV> <Tên>", `[]:*?/\`
-    replaced, <=31 chars, leading/trailing `'` stripped, never
-    "Tổng hợp"/"History", case-insensitive dedupe with " (2)", " (3)"…
-- "In" → dialog "In toàn bộ" / "In theo nhân viên" (choices = the rows the
-  table currently lists). It opens `GET /api/reports/employee-productivity/
-  print?<same filters>[&employee_id]&autoprint=1` in a NEW tab
-  (`window.open`), so the app never navigates away. The template is
-  `templates/employee_productivity_print.html`:
-  - A4 landscape, `thead` repeats per page, screen-only toolbar (Đóng / In).
-  - Filter/date context and "In lúc … bởi …".
-  - The summary, then each employee's section with a page break before it
-    (no page break for a single employee), plus signature lines.
-- Filters: this screen has date range, search and department. There are no
-  PO/Part/Operation filters on it. `team`/`employee_id` pass through.
-  Excel and print both go through `web/productivity_export.py`
-  (`parse_filters` → `load_export_data`).
-- Access: both routes are `@login_required` (same as before; anonymous 401).
-  `employee_id` outside the current filters → 404; a non-numeric one → 400.
-- Formula: unchanged. Session % = `_SESSION_COMPLETION_PERCENT_SQL`
-  (expected ÷ actual). The employee % on "Tổng hợp" = AVG of the non-empty
-  session % on their sheet. Scope = `_productivity_scope()` (shared).
-- Queries: 2 per export/print (`employee_productivity` +
-  `employee_productivity_sessions`), grouped in memory. No N+1.
-
-**Files.** `web/productivity_export.py` (new), `web/productivity_excel.py`
-(one-file builder, sheet names; the old summary-only and 379 builders
-removed), `web/analytics.py` (export + print routes),
-`templates/employee_productivity_print.html` (new),
-`static/pages/employee-productivity.js` (buttons + print dialog),
-`static/ui.css` (`.ep-print-options`),
-`tests/test_employee_productivity_detail_export.py` (rewritten),
-`tests/test_employee_productivity_excel_export.py` (reads "Tổng hợp").
-379's `_productivity_scope` / `employee_productivity_sessions` are reused
-unchanged.
-
-**Tests.**
-- Productivity tests: 30 passed. They cover:
-  - one/multiple employees, the same OP twice, and filters deciding sheets;
-  - detail mapping/formats and AVG reconciliation;
-  - summary semantics and exactly-2-queries;
-  - long/invalid/duplicate/reserved sheet names;
-  - Flask test client: export sheets, print all (2 page-breaks), print
-    one, 404 outside filters, 400 bad id, 401 anonymous;
-  - frontend contract.
-- Static suite (`mesflow-aw0926-tests`, `--ignore=tests/integration
-  --ignore=tests/e2e`, `-m "not postgres and not integration and not
-  slow"`): hotfix 1218 passed / 2 failed / 13 skipped vs main `ea0c3cc`
-  1210 / 2 / 13. The same 2 baseline-only failures (`autologin_guard` ×2),
-  no new ones.
-- Browser (preview container on the DEV DB, Playwright image,
-  `--network host`) at 1366×768 and 390×844:
-  - labels exactly "Xuất Excel"/"In", no menu;
-  - one download with sheets `Tổng hợp`, `NV001 Huỳnh Thị Mơ`,
-    `DEV-001 Tho Dev` (3 and 7 session rows, freeze A5, auto-filter);
-  - print dialog lists the 2 filtered employees;
-  - print-all tab: `window.print()` called, 2 employee sections,
-    2 page-breaks, PDF render = 3 A4 pages;
-  - print-one tab: only employee 28, title "BÁO CÁO NĂNG SUẤT · DEV-001 ·
-    Tho Dev";
-  - app tab URL unchanged, 0 px body overflow, no JS errors.
-
-**P3 integration + DEV.**
-- Child branch `ui-refactor/merge-main-380-20260929` merged main `685de6d`
-  into refactor `57a71d8` → `133cb22`; the integration branch was
-  fast-forwarded and both were pushed.
-- Conflicts:
-  - `pages/employee-productivity.js`: kept the P3 layout. The action row
-    is Làm mới · In · Xuất Excel (the single `.primary`). Export/print code
-    comes from main.
-  - `PROJECT_CONTEXT.md` add/add: concatenated, main first, then P0–P3.
-  - Tests: `test_ui_productivity_consolidation` checks the shared
-    `reportQuery()`; the frontend test accepts the P3 `.primary` export
-    button.
-- Merged-tree static suite: 1244 passed / 2 failed / 51 skipped (the same 2
-  `autologin_guard` baseline failures). The P3 base `57a71d8` was 1204 / 3;
-  its third failure is fixed by main.
-- Browser on a merge preview AND on public https://dev.mesflow.net after
-  deploy, P3 mode (`ui_refactor=1`) and legacy mode, 1366×768 + 390×844:
-  - "Xuất Excel"/"In" labels, no menu;
-  - one workbook `Tổng hợp` + `NV001 Huỳnh Thị Mơ` (3 rows) +
-    `DEV-001 Tho Dev` (7 rows);
-  - print-all → `window.print()` called, 2 sections, 2 page-breaks;
-  - print-one → only employee 28;
-  - app URL unchanged, 0 px overflow, no JS errors.
-- Anonymous print → 401. `/kiosk` 200 with the 377/378 kiosk code present.
-
-## (Superseded) Excel năng suất: "Chi tiết từng nhân viên" menu (71.0.0.379)
-
-Replaced by 380 above. It added `ReportRepository._productivity_scope()` and
-`employee_productivity_sessions()` (one query, one row per session), which
-380 still uses. The export menu and `mode=detail` it added are gone. Its
-live-DB check (NV001 3 sessions / DEV-001 7, % 267.79 = summary) still
-holds for the shared query.
-
-## Recent handoff — kiosk pass 2: start refusals were masked (2026-09-29)
-
-**Live DEV root cause (reproduced ~06:00 ICT on the pass-1 build d144edd).**
-Pass 1 was live and correct: demo employee scan 200 → OP scan 200 →
-`/start {"employee_id":28,"operation_id":4}`. DEV refused it:
-`409 {"error_code":"SES-409","message":"Ngoài ca làm việc. …","action":"Quét
-lại thẻ nhân viên…"}`. DEV shifts: DAY 08:00–17:00, NIGHT 18:00–00:00, Mon–Sat;
-starts allowed 30 min early (`MESFLOW_SHIFT_START_EARLY_TOLERANCE_MINUTES`).
-The refusal was correct, but the backend labelled it a session conflict with
-"re-scan the badge" advice, and `kiosk.js` `workerError()` turned every 409
-into "Công đoạn này hiện không thể bắt đầu". To the user it looked exactly
-like the old SCN-003 bug. The user's own tab (WEB-621f8a6f, already on 377)
-was sitting on that error.
-
-**Fix.**
-- `app/mesflow/web/kiosk.py`: `OutsideShiftError(ConflictError)` →
-  `SHF-409` / `reason=OUTSIDE_SHIFT`, message lists the configured shift
-  hours. `_conflict_reason()` gives every 409 a `reason` + specific code:
-  PO-001 PO_NOT_STARTED, OP-409 OPERATION_CLOSED/REWORK_BENCH/NOT_READY,
-  DEP-409 DEPENDENCY, QTY-409 INPUT_QTY, SES-409 SESSION_OPEN /
-  SESSION_CONFLICT (fallback). The "đang mở Operation này" check must stay
-  BEFORE the QTY substring test (its text contains "sản lượng"). `/start`
-  "employee inactive or missing" → 400 `EMP-001` / `EMPLOYEE_INACTIVE`
-  (Vietnamese). HTTP statuses unchanged; `reason` is a new field.
-- `app/mesflow/web/static/kiosk.js`: with `reason` on a 4xx (not 401/403),
-  the screen shows the server message/action; `kiosk_status.last_error`
-  becomes `<CODE> <REASON>: <message>`. No `reason` (old server) → old
-  generic text.
-- Contract change: the out-of-shift code went SES-409 → SHF-409, and a
-  PO-not-started START refusal went SES-409 → PO-001 (same code the scan
-  path already used). ESP / kiosk v2 endpoints are untouched.
-
-**Tests.**
-- New `tests/test_kiosk_refusal_reasons.py`; e2e D6–D8 in
-  `tests/e2e/kiosk-demo-employee-then-op.spec.js`. e2e 19/19 on the fix;
-  D6/D7 fail on pass-1 main, D8 (old-server compat) passes on both.
-- `test_a_programming_bug_becomes_500_and_is_logged` now pins clock + shifts.
-  It used to measure the shift gate (409 out of hours, ShiftConfigDegraded
-  without a DB), which kept main CI red and hid the integration step.
-- Local static suite: 1200 passed, 2 failed (`autologin_guard` ×2 fail only
-  in the local container env; they pass in GitHub CI).
-- GitHub CI on 5473c8a: first run at 06:20 ICT had 7 `test_kiosk_scan_to_board`
-  + 1 `test_p0_scan_auth` failures, all 409 OUTSIDE_SHIFT. Integration tests
-  hit the REAL shift gate with no calendar pinning, so they are
-  time-of-day dependent (pre-existing; they were hidden while the unit step
-  failed). Re-run at 07:34 ICT: all of those pass; 616 passed, 1 failed:
-  `test_rework_overview_rollup` (`progress_percent` None). That one also
-  fails on pre-hotfix code (throwaway probe branch on 8aa78a6, CI run
-  36504419675, now deleted), so it is pre-existing and unrelated.
-
-**Live DEV verification (image 37b1f79).**
-- 06:15 ICT (outside shift): `/start` → `409 SHF-409 OUTSIDE_SHIFT "Ngoài ca
-  làm việc. Không thể bắt đầu phiên mới (giờ ca: Ca ngày 08:00–17:00 · Ca tối
-  18:00–00:00)."`, shown on screen as that exact message.
-- 07:31–07:33 ICT (inside the early window): demo employee → demo OP →
-  `/start` **201** → screen "started", at 1366×768 and 390×844. Each test
-  session was closed through the kiosk (re-scan badge → 0/0 → confirm):
-  DEV work_sessions #8, #9, #10 for DEV-001 / op 4, all CLOSED with 0 qty.
-- mesflow.net / production not touched (still 71.0.0.376).
-
-**Open items.**
-- Integration tests that call `/start` need a pinned shift (e.g. an
-  all-day fixture shift) or CI goes red outside 07:30–17:00 / 17:30–00:00
-  Mon–Sat. Adding a shift changes shift attribution, so do it with care.
-- `test_rework_overview_rollup` progress_percent None: pre-existing, not
-  investigated.
-- A kiosk tab with the demo panel open never auto-reloads to a new version
-  (`isIdleForReload` requires the panel closed). Demo users can stay on old
-  JS after a deploy until they close the panel or refresh.
-
-## Recent handoff — kiosk demo scan P0 hotfix (2026-09-29, pass 1)
-
-**Bug.** On `/kiosk` with the "Mô phỏng quét QR" panel open: demo employee →
-demo OP (server rejects, e.g. SES-409 "Ngoài ca làm việc") → demo OP again →
-SCN-003 "Hãy quét thẻ nhân viên trước / Quét thẻ nhân viên trước, sau đó mới
-quét Operation." Reproduced live on DEV with Playwright.
-
-**Root cause** (`app/mesflow/web/static/kiosk.js`, `scan()`): while the panel
-is open, result screens `error`/`started` stay pinned (scheduleReset skips
-them; `error` never auto-returns). A scan on a terminal screen did
-`reset(); setTimeout(() => scan(qr), 50)` — `reset()` wiped `employee` /
-`openSessions`, the re-scan ran in `ready`, so an OP QR always hit SCN-003.
-The re-scan also POSTed `/scan` twice and left a `ready` gap the next click
-could fall into.
-
-**Fix.** `scan(qr, {source})`; demo panel buttons and
-`MESFlowKioskDemo.scanEmployee/scanOperation` pass `{source:'demo'}`. On a
-terminal screen a demo scan reuses the result it already fetched:
-employee → reset + handle as `ready`; Operation with an identified employee →
-continue the operation branch with the same employee/open sessions;
-Operation with nobody → SCN-003 as before. Dispatch uses a local `flow`
-(seeded from `state`). Real scanner input, camera, and
-`MESFlowKioskDemo.scan(qr)` keep `source='scanner'` → old reset+rescan path,
-intentionally unchanged (at a standalone station an OP scanned after a
-result screen may belong to the next worker, so they must badge first).
-No backend/API/schema change.
-
-**Tests.**
-- New `tests/e2e/kiosk-demo-employee-then-op.spec.js` (D1–D5, mocked API).
-  Run against a tiny Jinja+static server + `mesflow-test-playwright` image
-  on `--network host`: fixed code 16/16 (with existing
-  `kiosk-multi-session` + `kiosk-result-auto-return` specs); unfixed main
-  fails D1, D2, D3; D4/D5 (unchanged behaviour) pass on both.
-- New `tests/test_kiosk_demo_scan_keeps_employee_context.py` (source contract).
-- `tests/test_web_kiosk_v6564.py` token updated `state === 'operation'` →
-  `flow === 'operation'` (same intent).
-- Full static suite in `mesflow-aw0926-tests` (`--ignore=tests/integration
-  --ignore=tests/e2e`): 1183 passed, 13 skipped, 3 failed = known baseline
-  (autologin_guard ×2, kiosk_errors_are_logged). `tests/integration` not run
-  (needs live Postgres).
-
-**Release / deploy.**
-- Branch `hotfix/kiosk-demo-scan-20260929`: `a290681` fix, `987d01b` bump to
-  71.0.0.377, plus this handoff commit; fast-forwarded into `main`.
-- DEV only: image `mesflow-app:dev-kioskfix-d144edd` built from a local,
-  unpushed integration merge `d144edd` = refactor `57a71d8` (P3) + hotfix.
-  `.env` pinned to it (previous: `mesflow-app:ui-p3-c78f040`).
-  `/api/system/ready` → 71.0.0.377, commit d144edd, DEV, migration 0054.
-- Live DEV browser check (1366×768 and 390×844): demo NV→OP→OP now retries
-  `/start` with the same employee (`[[28,4],[28,4]]`, 3 `/scan` calls, no
-  SCN-003); reset → demo OP → SCN-003 with no `/start`; real-scanner hook
-  after error still SCN-003. The remaining SES-409 is the genuine backend
-  out-of-shift rule (checked ~05:30 ICT), not this bug.
-
-**Open items / next actions.**
-- The UI refactor line does not yet contain this fix. Merge `main` into
-  `refactor/ui-consolidation-20260928` (VERSION goes to 377; resolve the
-  PROJECT_CONTEXT.md add/add conflict by concatenating). Until then, any DEV
-  redeploy from the refactor line alone REGRESSES the kiosk bug.
-- Pre-existing UX gap (not changed): kiosk `workerError()` maps every 409 to
-  "Công đoạn này hiện không thể bắt đầu", hiding backend reasons like
-  "Ngoài ca làm việc".
-- mesflow.net / production were not touched; promote 377 only with explicit
-  approval.
-
-
-## Public showcase landing + isolated demo (2026-10-05)
-- CI follow-up 2026-10-06: the rework overview regression now explicitly sets the Part planned quantity to 100 before asserting 92%/98% progress. The production query intentionally returns progress_percent=null when no operation/part planned quantity is configured; the old test depended on that missing denominator while testing an unrelated rework rollup concern. Commit 0586302f contains the test correction.
-
-- Branch: `feat/showcase-landing-demo` (customer-facing showcase work; keep separate from production rollout until merged/deployed).
-- Public routes added: `/welcome` and `/demo`.
-- `/welcome` is a marketing/product landing with a direct “Dùng thử demo” CTA and clear MESFlow workflow/value explanation.
-- `/demo` is intentionally client-only: fixed sample data, no `/api/*` calls, no database/session/admin token, no write actions. It demonstrates Overview → Kiosk flow → Exceptions → Productivity and provides a browser-only Reset Demo.
-- Safety contract is guarded by `tests/test_showcase_public_routes.py`; production `/app`, auth, kiosk and data APIs are unchanged.
-- Deployment state: code/PR only until the host is explicitly updated. Do not claim the routes are live until the public host is verified after merge/deploy.
-- CI follow-up 2 (2026-10-06, run 37399700729): after the Python stage went
-  green, the Playwright stage showed 3 hard failures + 1 flaky. None were
-  caused by the showcase routes. main has the same latent failures, but main's
-  CI stops at the Python stage, so it never reaches Playwright. Fixes (branch
-  `fix/pr30-ci-e2e` pushed into `feat/showcase-landing-demo`):
-  - `daily-dashboard-kiosk.spec.js:243`: stale copy. 8f8eab3 renamed
-    "Tỉ lệ NG cao" → "Tỉ lệ lỗi cao" in daily-dashboard-kiosk.js; the test now
-    expects the shipped label.
-  - `part-block-primitive.spec.js:206` "lệch tâm 44px": REAL UI regression from
-    ea094c5 (.322). The Template editor OP row gained a 6th grid cell
-    ("Dự kiến / 1 sản phẩm"), but the header/grid have 5 columns, so the delete
-    button wrapped onto the flow-config line. Fix: `oldOperationRow` in
-    `static/app.js` wraps the cycle input + metric in `.op-cycle-cell` (one cell
-    under the "Thời gian / SP" header); CSS in `ui.css` next to the
-    `.template-old-op-row .time-metric` rules. Keep the row at 5 cells.
-  - `production-progressive-disclosure.spec.js:46` @390 (5.1 viewports): stale
-    fixture. `tests/e2e/helpers/hp3-fixtures.js` `scaleOverview` lacked the
-    `progress_planned_qty/progress_actual_good_qty/progress_missing_operation_count/progress_basis`
-    fields `/api/dashboard/overview` has returned since a8977ef, so every PO
-    rendered the taller "Chưa có định mức sản lượng" state. The fixture now
-    mirrors analytics.py `progress_rollup` (sum of done / sum of plan). The
-    5-viewport threshold is unchanged.
-  - `network-resilience.spec.js:79` (flaky): test race, not a product bug.
-    `/app` lands on Tổng quan, whose first GET may still be in flight when the
-    test goes offline; `openPage` then shares it via the MFNet in-flight GET
-    dedupe and correctly renders the real data. The test now waits for
-    `#ovPos .overview-loading` to clear before `setOffline(true)`.
-  - Verification on dell (isolated stack `docker compose -p mesflow-t-pr30 -f
-    compose.test.yml`): the 4 specs, `--retries=0`: 58/58 passed;
-    network-resilience `--repeat-each=8`: 72/72 passed. Python stage (`tests`
-    service): 386/874/45/617 passed, "All suites passed". Full Playwright:
-    585 passed / 4 skipped / 1 failed; the 1 was the ESP tutorial test, from a
-    missing local fixture. After `scripts/test/generate-esp-tutorial-fixture.sh`,
-    `mesflow.spec.js` passed 7/7.
-  - Local repro gotchas (not CI issues): run the `tests` service BEFORE
-    Playwright (`admin-list-card-consistency.spec.js:82` clicks the first real
-    PO and times out on an empty DB), and generate the ESP fixture BEFORE the
-    first `up`. Otherwise Docker creates `runtime/tutorials` empty and
-    root-owned, and the generator fails with `mkdir: Permission denied`.
-    `scripts/test/docker-test.sh` already does both.
+## Next actions / limits
+- Keep `.397` image digest and private predeploy bundle at `/opt/mesflow/runtime/backups/opid-qr-71.0.0.398/`; DB archive SHA-256 `c7cb96edab44b6f2c2a519e3464f64367584d63f165b7109ea991a6f6b546f93`, exact `.397` image archive SHA-256 `16cfe60cdd5f6447d349344f28f19290aa63b0dba932af9e441dcfda8e43937f`. Rollback: downgrade `0059 → 0058`, then restore saved `mesflow-app:71.0.0.397`; do not use `.381` or unrelated targets.
+- `mesflow.net` is verified as `PRODUCTION_TEST`; do not describe it as a separate production system. Verify any distinct production target and its rollback path before deploying there.
+- JC4827W543 stays inactive until actual board, driver, wiring, flash/partition and identity are evidenced. No device currently meets the exact pilot gates.

@@ -76,7 +76,8 @@ def test_rework_operation_gets_a_real_scannable_qr_per_po_and_part(api, db, seed
     assert labels.status_code == 200, labels.text
     listed = [x for x in labels.json()['items'] if x['code'] == rework_op['code']]
     assert listed, 'the SỬA HÀNG QR must be findable in the QR catalogue'
-    assert listed[0]['qr_payload'] == rework_op['qr']
+    assert listed[0]['qr_payload'] == f"WF|OPID|{rework_op['id']}"
+    assert rework_op['qr'] == f"WF|OP|{rework_op['code']}", 'stored legacy QR remains unchanged'
     assert listed[0]['active'] is False, 'listed for audit, but never as a scannable label'
 
 
