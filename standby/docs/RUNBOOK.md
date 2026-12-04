@@ -113,6 +113,9 @@
   - `sudo ./install-dev.sh --rollback` quay về **đúng release đã ghi lúc cài** (`/opt/mesflow-standby-releases/.rollback-target`), không theo mtime.
   - Ghi nhận này bị xóa sau một lần rollback thành công. Chạy lần hai sẽ **từ chối**, không tự roll-forward. Muốn chọn bản khác thì gọi tường minh `--rollback <tên release>`.
   - Từ chối nếu journal có `schema_version` mới hơn bản đích hỗ trợ. Journal giữ nguyên; có backup trước khi đổi.
+- **Gỡ node (bench xong hoặc bỏ cài):**
+  - `sudo ./install-dev.sh --uninstall`: backup, tắt và gỡ unit, xoá `/opt/mesflow-standby*`. **Giữ** journal `/var/lib/mesflow-standby`, backup và `/etc/mesflow-standby` (journal Emergency chưa gửi là bản duy nhất).
+  - `sudo ./install-dev.sh --uninstall --purge-data`: xoá thêm journal, backup, config và user `mesflow-standby`. **Từ chối** khi còn bất kỳ event nào Main chưa chốt (khác `APPLIED`/`DISCARDED`/`RECORDED`).
 - **Main, cách ưu tiên: không downgrade.**
   - Giữ `71.0.0.401` + schema `0064`, **bỏ `MESFLOW_STANDBY_ENABLED`** (cờ OFF): mọi route standby trả 404 và app chạy như `.400`. 0064 chỉ thêm bảng.
   - Image `.400` **không khởi động được** trên DB ở `0064`: entrypoint chạy `alembic upgrade head` và không tìm thấy revision `0064`. Vì vậy "rollback app, giữ schema" về `.400` là **không tương thích**.
@@ -139,3 +142,26 @@
   - **Không** có re-import tự động hay âm thầm nào. Đây là lý do downgrade từ chối khi còn dữ liệu.
   - Đã diễn tập: rollback schema khi event còn `PENDING` (chưa import) giữ đủ 125/125 và import lại sau khi nâng cấp.
 - **Tắt hẳn tính năng:** cờ OFF. Node chỉ còn thấy snapshot cũ dần tới hết hạn và tự từ chối kích hoạt khi hết hạn cứng.
+
+## RB-9 Bench DEV user-level: tự khởi động và tự nối lại (chỉ DEV, không production)
+Áp dụng cho bản cài user-level trên laptop kiosk (`~/mesflow-standby-devtest`) và Main DEV tổng hợp `sbkiosk` trên Dell. File nằm ở `standby/packaging/devtest/`.
+- **Thứ tự khởi động (không cần đăng nhập, cả hai máy đã có linger; script chỉ đọc linger, không đổi):**
+  1. Dell: Docker (system, enabled) dựng lại `sbkiosk-pg/api/strict` nhờ `--restart unless-stopped`; API gọi Postgres bằng **tên** trên mạng riêng `sbkiosk-net` (không phụ thuộc IP bridge).
+  2. Dell: user unit `sbkiosk-route.service` mở `ssh -R 127.0.0.1:18421` sang laptop. Lỗi thì thử lại 5 s, tăng dần tới 120 s, không bao giờ bỏ cuộc.
+  3. Laptop: user unit `mesflow-standby-devtest.service` chạy `verify` rồi `serve` trên 127.0.0.1:8765. **Không cần mạng**: Main chỉ được đọc qua lượt poll snapshot (5 phút/lần).
+  Các bước độc lập nhau, khởi động theo thứ tự nào cũng được.
+- **Giám sát:**
+  - `mesflow-standby-devtest-health.timer` (laptop, mỗi phút): node treo 3 lần liền thì chỉ restart **unit của chính nó** (tối đa 1 lần/5 phút). Mất Main chỉ được **ghi log** (`MAIN_UNREACHABLE`), không bao giờ kích hoạt khẩn cấp.
+  - `sbkiosk-route-check.timer` (Dell, mỗi 2 phút): Main DEV sẵn sàng tại chỗ mà đầu laptop không trả lời 2 lần liền thì restart **route**. Main bị dừng có chủ ý thì `HOLD` (không restart, không bật container).
+- **Xem trạng thái:**
+  - Laptop: `systemctl --user status mesflow-standby-devtest`, `journalctl --user -u mesflow-standby-devtest-health -n 5 -o cat`.
+  - Dell: `systemctl --user status sbkiosk-route`, `journalctl --user -u sbkiosk-route-check -n 5 -o cat`, `packaging/devtest/sbkiosk-persist.sh status`.
+- **Khẩn cấp vẫn chỉ do người bấm** (tổ trưởng + PIN + đường thứ hai, RB-2). Ở chế độ thường node từ chối mọi ghi (409 `STANDBY_NOT_ACTIVE`).
+- **Cài / cài lại:**
+  - Laptop: `bash setup-user-units.sh laptop`.
+  - Dell: `bash setup-user-units.sh dell` và `bash sbkiosk-persist.sh apply`.
+  Cả hai idempotent, không cần root.
+- **Gỡ / quay lại như trước** (journal, config, release và dữ liệu Main DEV giữ nguyên):
+  - `bash setup-user-units.sh laptop --uninstall`. Unit node cũ (`Restart=on-failure`) được lưu ở `~/mesflow-standby-install/devtest/unit-before.service`.
+  - `bash setup-user-units.sh dell --uninstall`.
+  - `docker update --restart no sbkiosk-pg sbkiosk-api sbkiosk-strict` (bỏ tự khởi động container).
