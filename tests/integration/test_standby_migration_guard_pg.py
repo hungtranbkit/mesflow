@@ -70,49 +70,25 @@ def _state(dsn):
 
 def _seed(dsn):
     """One row in every standby table, as a real incident leaves them (synthetic)."""
+    eid, hid, did = (str(uuid.uuid4()) for _ in range(3))
+    h = 'b' * 64
     with psycopg.connect(dsn, autocommit=True) as c:
         st = c.execute("INSERT INTO stations(code,name,workshop,production_line) VALUES('SBG-1','g','DEV','DEV') RETURNING id").fetchone()[0]
+        uid = c.execute("SELECT id FROM users ORDER BY id LIMIT 1").fetchone()
+        if uid is None:
+            uid = c.execute("INSERT INTO users(username,display_name,password_hash,role) VALUES('sbguard','SB guard','x','supervisor') RETURNING id").fetchone()
         c.execute("INSERT INTO standby_nodes(node_id,name,token_sha256) VALUES('node-guard','g',%s)", ('a' * 64,))
         c.execute("INSERT INTO standby_station_grants(node_id,station_id,epoch,valid_until) VALUES('node-guard',%s,1,now()+interval '1 day')", (st,))
-        cols = {r[0] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_name='standby_activators'")}
-        assert 'username' in cols, cols
-    # remaining tables: insert minimal rows through their own NOT NULL columns
-    with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as c:
-        for t in ('standby_activators', 'standby_activations', 'standby_import_events', 'standby_decisions',
-                  'standby_handbacks', 'standby_audit'):
-            _insert_minimal(c, t)
-
-
-def _insert_minimal(c, table):
-    cols = c.execute("""SELECT column_name, data_type, column_default, is_nullable FROM information_schema.columns
-                        WHERE table_name=%s ORDER BY ordinal_position""", (table,)).fetchall()
-    names, vals = [], []
-    for col in cols:
-        if col['is_nullable'] == 'YES' or col['column_default'] is not None:
-            continue
-        names.append(col['column_name'])
-        vals.append(_value(table, col['column_name'], col['data_type']))
-    c.execute(f'INSERT INTO {table}({",".join(names)}) VALUES({",".join(["%s"] * len(vals))})', vals)
-
-
-def _value(table, name, dtype):
-    fixed = {'node_id': 'node-guard', 'station_code': 'SBG-1', 'state': 'STAGED', 'action': 'APPLY',
-             'event_type': 'START', 'local_status': 'CONFIRMED_LOCAL', 'status': 'REQUESTED'}
-    if name in fixed:
-        return fixed[name]
-    if dtype == 'uuid':
-        return str(uuid.uuid4())
-    if 'timestamp' in dtype:
-        return '2026-12-04T00:00:00+00'
-    if dtype in ('integer', 'bigint', 'smallint'):
-        return 1
-    if dtype == 'jsonb':
-        return '{}'
-    if dtype == 'boolean':
-        return False
-    if name.endswith(('sha256', '_hash')):
-        return 'b' * 64
-    return 'guard-' + name
+        c.execute("INSERT INTO standby_activators(user_id,pin_kdf) VALUES(%s,'{}')", (uid[0],))
+        c.execute("""INSERT INTO standby_activations(node_id,activation_id,station_code,activated_by,activator_role,activated_at,mode,ownership,epoch)
+                     VALUES('node-guard',1,'SBG-1','totruong','supervisor',now(),'CONFIRMED','VERIFIED',1)""")
+        c.execute("""INSERT INTO standby_import_events(event_id,node_id,seq,payload_hash,row_hash,station_code,epoch,event_type,local_status,state,payload,received_at)
+                     VALUES(%s,'node-guard',1,%s,%s,'SBG-1',1,'START','CONFIRMED_LOCAL','STAGED','{}',now())""", (eid, h, h))
+        c.execute("""INSERT INTO standby_decisions(id,kind,node_id,station_code,actor,actor_role,manifest_sha256,request_sha256,event_ids,result)
+                     VALUES(%s,'DISCARD','node-guard','SBG-1','quanly','manager',%s,%s,'[]','{}')""", (did, h, h))
+        c.execute("""INSERT INTO standby_handbacks(id,node_id,station_code,activation_id,epoch,max_seq,event_count,last_row_hash)
+                     VALUES(%s,'node-guard','SBG-1',1,1,1,1,%s)""", (hid, h))
+        c.execute("INSERT INTO standby_audit(actor,action) VALUES('quanly','GUARD_TEST')")
 
 
 def test_empty_0064_downgrades_to_0063_exactly(scratch):
