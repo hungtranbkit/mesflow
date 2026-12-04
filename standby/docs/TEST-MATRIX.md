@@ -1,4 +1,4 @@
-# Test matrix and evidence (DEV, 2026-12-03, rev.2)
+# Test matrix and evidence (DEV, 2026-12-04: integration + F5; rev.2 tables below)
 
 Rev.2 = staging-first + four-eyes + drain/freeze (ADR-002 rev.2). Figures in the first table are from the rev.2 run; the rev.1 numbers they replace are not repeated.
 
@@ -6,6 +6,30 @@ Rev.2 = staging-first + four-eyes + drain/freeze (ADR-002 rev.2). Figures in the
 - **Machine:** the Dell build/QA host, so latency figures are indicative for the laptop (SB-P0-09).
 - **Main:** the branch image (71.0.0.400 + `0064_local_standby`) on throwaway containers (`packaging/dev-main-stack.sh`), with a per-run signing seed. The flag is ON on one API; the second API on the same DB keeps the production defaults: flag unset, token enforcement, no legacy autobind.
 - **CI** (`compose.test.yml`): the flag is ON only on `mesflow-test-api-standby`. `mesflow-test-api` and `-strict` keep the real default (404).
+
+## Integration 2026-12-04: `main` after #73 merge + F5, release `71.0.0.401`
+`origin/main` (`e25f3cb`, #73 merged) merged into this branch with no conflicts. Main app code at the merge = the QA-reviewed `49b7232` (no content change). New since then: F5 (node fail closed + Main review flag), version `71.0.0.401`, release manifest, docs. All runs on Dell, synthetic data, image and node at **`6947be4`** unless noted. Logs: `/home/dell/workspace/task-artifacts/standby-20261204/` (Dell host, not in git).
+
+| Suite | Where | Result |
+| --- | --- | --- |
+| Node suite (`standby/tests`) incl. 6 new `test_f5_*` | host | **58 passed** |
+| Targeted: Main unit (incl. 10 `test_f5_second_path_flag_fails_closed` cases) + `test_standby_pg.py` (incl. new F5 flag test) + #73 (`test_kiosk_device_details_*`) + release sync + offline regression (`test_kiosk_offline_sync`, `test_offline_event_retry_lifecycle`, `test_offline_trusted_timestamp_phase7`, `test_offline_operation_identity`) | test image vs flag-ON/default/strict APIs, one PG | **199 passed, 1 skipped** (no `cryptography` in the image) |
+| Full `run-all.sh` stages | test image at `42e5049` (= `6947be4` minus the Main F5 flag) | unit **541 passed**; static **1221 passed**; behaviour PG **45 passed**; integration PG **759 passed, 1 failed** = `test_preflight_reads_operations_and_reports_unsanitized_db`, a local-harness artefact (the runner passed `MESFLOW_INTERNAL_API_TOKEN`, which `compose.test.yml` does not, so the instance verifies); rerun without it on `6947be4`: **6/6 passed** |
+| QA #82 harness `2f3bb4a` + F5 rebind patch (2 files, posted on #82) | scratch copy, test image `6947be4` | laptop **12/12** (L05 now refused by F5 via the checklist mapping); `e2e_qa` + `regress_qa` (r1–r8) + migration order + contract: **19 passed, 20 skipped** (BOUND ELSEWHERE, by design) |
+| QA #82 harness **unmodified** vs `6947be4` | same | 24 failed, 3 passed: every activation refused `SECOND_PATH_UNVERIFIED` (F5 fail closed); fixed by the rebind patch |
+| E2E drill `e2e/e2e_dev.py`, real node process vs DEV Main `sbdev401` | Dell | **45/45** (new `activation.f5_second_path_required`); also 45/45 at `531b04f` |
+| Browser, node page `ui_kiosk.spec.js` (+ screenshot `01b-activate-second-path.png`) | Playwright image | **19/19** |
+| Browser, Main console `ui_console.spec.js` vs DEV `sbdev401` (flag ON) | Playwright image | **10/10** |
+| Package install `mesflow-standby-0.1.0-dev-6947be43ef.tar.gz` (sha256 `396c43dd…4774`, reproducible: 2 builds identical) in an Ubuntu 24.04 **systemd** container | Dell | **17/17**: install `49b7232` → enable → loopback-only bind (127.0.0.1:8765, not on the LAN IP) → perms 0700/0640 → signed snapshot from DEV Main → upgrade to `6947be4` (backup taken, journal kept) → F5 refusal on the installed node → kill -9 → systemd restart → `--rollback` to `49b7232`, journal kept and verifies. `systemd-analyze security`: 6.3 MEDIUM |
+
+### Isolated DEV deploy (Dell, loopback only; not dev.mesflow.net)
+- **Why not the shared DEV:** `mesflow-dev-app` (71.0.0.398, DB at `0054`, no standby tables, `MESFLOW_ENV=production`) is used by other lanes; upgrading it would run 0055–0064 on a shared DB. Not touched. There was no old `0064` anywhere to protect.
+- **Stack `sbdev401`** (`packaging/dev-main-stack.sh up sbdev401 <image>` with `PORT_ON=18401 PORT_OFF=18400`): own Postgres `sbdev401-pg`, synthetic data, per-run signing seed and admin password in `~/.cache/mesflow-standby-dev/sbdev401` (0700).
+  - Flag **ON**: `http://127.0.0.1:18401` (`/api/standby/v1/snapshot` 401 without a node token; console at `/api/standby/v1/admin/console`).
+  - Flag **OFF**, production defaults: `http://127.0.0.1:18400` (`/api/standby/v1/*` 404).
+  - Both report `71.0.0.401`, `migration_head 0064_local_standby`.
+- **Upgrade `531b04f` → `6947be4`:** `pg_dump -Fc` backup first (`dev-backup/sbdev401-before-6947be4.dump`, 0600, 78 table-data entries), app containers swapped, DB kept. Ledger before = after: APPLIED 126, DISCARDED 1, LOCAL_REJECTED 2; 13 audit rows.
+- **Rollback / removal:** swap the app containers back to the previous image (same DB, same head), or `pg_restore` the dump into a fresh `sbdev401-pg`; remove everything with `dev-main-stack.sh down sbdev401`.
 
 ## Automated suites (rev.2 run)
 | Suite | Where | Result |

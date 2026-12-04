@@ -1,10 +1,17 @@
-# MESFlow project snapshot — 2026-12-03
+# MESFlow project snapshot — 2026-12-04
 
-## Current handoff — Local Standby (ADR-002 rev.2: staging-first + four-eyes), draft PR #83, NOT merged or deployed (2026-12-03)
+## Current handoff — Local Standby (ADR-002 rev.2 + F5), PR #83 integrated with main after #73 merge; release 71.0.0.401; NOT merged, NOT deployed to production (2026-12-04)
+- **2026-12-04 integration (task dt_f666f1f440ad4e0b):**
+  - #73 merged to `main` as `e25f3cb` (2026-12-04 01:31Z). `origin/main` merged into the #83 branch with no conflicts; #73's head was already in the branch, so Main app code is identical to the QA-reviewed `49b7232`. One migration head: `0063 → 0064`.
+  - **Version:** `71.0.0.401` (VERSION.txt, release.json, compose.yml); manifest `docs/operations/RELEASE_LOCAL_STANDBY_20261204.md` (rollback: downgrade to `0063` with the .401 image, then .400 by digest; back up `standby_*` first if the flag was ever ON).
+  - **F5 fail closed by default:** node `activate` requires `second_path` (`PHONE_4G`/`OTHER_DEVICE`/`ADMIN_CONFIRMED`) + `second_path_note`, else 409 `SECOND_PATH_UNVERIFIED` (nothing written). Only node config `require_second_path=false` (owner decision) disables it. Main flags any activation without a valid record as `SECOND_PATH_UNVERIFIED` (advisory review reason, apply needs a note). Contracts v1.2.
+  - **QA #82 rebind needed for F5:** `standby_qa_support._activate` and binding `enable_emergency` must pass the second path (patch posted on #82).
+  - **Isolated DEV deploy on Dell (not dev.mesflow.net):** prefix `sbdev401`, image `mesflow-app:71.0.0.401-dev-<sha>`, flag ON at `http://127.0.0.1:18401`, flag OFF at `http://127.0.0.1:18400`, own Postgres `sbdev401-pg`, synthetic data, per-run signing seed in `~/.cache/mesflow-standby-dev/sbdev401` (0700). Remove: `standby/packaging/dev-main-stack.sh down sbdev401`. The shared DEV `mesflow-dev-app` (.398, DB at 0054, no standby tables) was not touched.
+  - Evidence: `standby/docs/TEST-MATRIX.md` § Integration 2026-12-04; logs in `/home/dell/workspace/task-artifacts/standby-20261204` (Dell).
 - **Decisions:**
   - **Admin, PR #79 comment 7376175389:** Normal Main-first + manual Local Standby/Emergency on the Web Kiosk laptop. Normal kiosk writes stay on Main; the standby caches a signed snapshot (read-only) and never relays.
   - **Rev.2, after independent QA #82 (comment 7379538287):** EVERY emergency event, including `CONFIRMED_LOCAL`, is imported into Main **staging** only and is never auto-applied. A second authorised person applies or discards a previewed manifest.
-- **Branch:** `agent/claude/local-standby-mvp-20261203`, stacked on #73 (head `6262423` is an ancestor; 0063 identical). Merge #73 first.
+- **Branch:** `agent/claude/local-standby-mvp-20261203`, base `main` (contains #73 `e25f3cb`).
 - **Node** (`standby/`, imports nothing from `mesflow`, not in the prod image):
   - **Journal:** SQLite WAL FULL, ACK after COMMIT, hash chain, fail closed. EFBIG/`SQLITE_IOERR_WRITE` now count as `DISK_FULL_READONLY`. Schema v2 adds drain/freeze columns, migrated in place on open.
   - **Station lifecycle:**
@@ -33,7 +40,7 @@
   - flag default OFF; normal online path unchanged.
 - **Config:**
   - **Main:** `MESFLOW_STANDBY_ENABLED`, `MESFLOW_STANDBY_SIGNING_KEY` (secret), `_KEY_ID`, `_SITE_ID`, `_SOFT/HARD_LIMIT_HOURS`, `_REVOKED_KEY_IDS`.
-  - **Node:** `unknown_prior_window_s`.
+  - **Node:** `unknown_prior_window_s`, `require_second_path` (default true).
   - **Compose:** the flag is ON only on `mesflow-test-api-standby`.
 - **Verified rev.2** (DEV, synthetic; `standby/docs/TEST-MATRIX.md`):
   - node 52; Main unit 21 + 1 skip; Main PG 14;
@@ -43,8 +50,8 @@
 - **QA coordination:** QA's unmodified e2e fails by design on rev.2 (it asserts apply-at-import). The rebind diff is posted on #82, and QA removes its xfails only after its own run passes.
 - **Next / blockers:**
   - SB-P0-09: real-laptop acceptance (owner go + access).
-  - SB-P0-10: deploy needs review, the #73 merge and a go.
-  - Owner decides F5 ("second path" check at activation).
+  - SB-P0-10: production deploy needs an independent review of the exact integration SHA, the PR merge and an owner go (flag stays OFF).
+  - F5 level 2 (verifiable second path: signed phone confirmation) is SB-P1-10, owner decision.
   - F6: someone with production rights verifies the compat tokenless flags are OFF.
   - P1: full admin UI, LAN/TLS, ESP after G1–G4, encryption, paper tickets, `prior_request_id` in `kiosk.js`.
 
