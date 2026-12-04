@@ -1,6 +1,13 @@
 # MESFlow project snapshot — 2026-12-04
 
-## Current handoff — Local Standby (ADR-002 rev.2 + F5), PR #83 MERGED to main (`ab309f2`, 2026-12-04 04:53Z); release 71.0.0.401; DEV baseline closed; NOT deployed to production
+## Current handoff — Local Standby (ADR-002 rev.2 + F5), #73/#83/#82 MERGED; final main `8fbc63a`; release 71.0.0.401; DEV final artifact recorded; NOT deployed to production
+- **DEV final artifact, 2026-12-04 (task dt_96ded435d52047cd), main `8fbc63a64ad9bada14f91aa18eb6f4ba6439055a` (#82 merge):**
+  - **Runtime identical, retained (no swap, no downtime):** `120a8a3..8fbc63a` changes only `tests/` and `*.md`; git tree hashes of every runtime-image input (`app`, `VERSION.txt`, `requirements.txt`, `Dockerfile`, `scripts/docker-entrypoint.sh`, `scripts/cleanup-logs.sh`) and of `standby/{mesflow_standby,web,packaging}` are equal.
+  - **Final image built from a `git archive` of `8fbc63a`:** `mesflow-app:71.0.0.401-dev-8fbc63a`, id `sha256:de539cbaa66a60f4992c6a2fff441694a4795a55acb05a663237561351047c40`, revision label `8fbc63a…`, version label `71.0.0.401`. All 13 rootfs layer diffIDs equal the running image `sha256:35e51701…` (`-dev-120a8a3`); only the label differs. Local image only, no registry push.
+  - **Final laptop package:** `mesflow-standby-0.1.0-dev-8fbc63a64a.tar.gz`, sha256 `b277f71dc8e285b93d765b153d55f5ccf52120f4e921ba2f3574656296f30c61` (built twice, identical). Content equals the `ab309f2446` package except BUILD_INFO/SHA256SUMS, so the 22/22 systemd qualification carries over.
+  - **Live `sbdev401`:** still running `sha256:35e51701…`, restart count 0. QA `dev_smoke.py` from main (blob `4e01da81…`, same as `1f4e631`) with `--identities`: 15/15, JSON sha256 `459014d1…b37d`. `dev_acceptance.py`: 13/13. Listeners are only `127.0.0.1:18400/18401`; LAN IP returns 000; no tunnel/nginx reference. Ledger identical before/after (`d4a5312c…`): APPLIED 252, DISCARDED 2, LOCAL_REJECTED 4, audit 26, nodes 7. The extra node since the previous record is `pkgvm-72c3bf`, created by the 11:56 package check.
+  - **Main CI:** run 47276692174 on `8fbc63a`: attempt 1 failed only on the flaky WebKit `app-support-widget.spec.js:61` back-to-top test (same tree and spec green on `ab309f2` run 47269869574 and on `a18ad8a`); attempt 2 (failed job re-run) **success**: standby-node 72, unit 603/1272, behaviour 45, integration 798, Playwright 624. Follow-up: de-flake that WebKit test (out of scope).
+  - **Evidence:** `/home/dell/workspace/task-artifacts/standby-20261204d/` (`DEPLOYMENT_RECORD.md`, `SHA256SUMS`).
 - **DEV baseline, 2026-12-04 (task dt_36bb031519e5429c):**
   - **Provenance:** merge `ab309f244681fe11b37cd65197b09d955e519c9b` has the same tree as the tested head `e43842b` (`5a62e02f…`); code is unchanged since `120a8a3` (docs only).
   - **DEV image:** `mesflow-app:71.0.0.401-dev-120a8a3`, id `sha256:35e517018f93dba5ea8a5acb9485ab74acf7a6d0ed87f3fc67e1a3f31a2b0980`, revision label `120a8a3…`. Not rebuilt.

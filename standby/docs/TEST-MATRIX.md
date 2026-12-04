@@ -7,6 +7,18 @@ Rev.2 = staging-first + four-eyes + drain/freeze (ADR-002 rev.2). Figures in the
 - **Main:** the branch image (71.0.0.400 + `0064_local_standby`) on throwaway containers (`packaging/dev-main-stack.sh`), with a per-run signing seed. The flag is ON on one API; the second API on the same DB keeps the production defaults: flag unset, token enforcement, no legacy autobind.
 - **CI** (`compose.test.yml`): the flag is ON only on `mesflow-test-api-standby`. `mesflow-test-api` and `-strict` keep the real default (404).
 
+## 2026-12-04 (d): DEV final artifact at final main `8fbc63a` (#73/#83/#82 merged)
+
+| Check | Result |
+|---|---|
+| Runtime inputs `120a8a3..8fbc63a` (app, VERSION, requirements, Dockerfile, entrypoint, standby code/web/packaging) | identical git trees; only tests and docs changed |
+| Final image `mesflow-app:71.0.0.401-dev-8fbc63a` `sha256:de539cba…` (revision label `8fbc63a`) | 13/13 rootfs layers equal the running `sha256:35e51701…`; runtime kept, no swap |
+| Package `mesflow-standby-0.1.0-dev-8fbc63a64a.tar.gz` `b277f71d…` | reproducible; equals the `ab309f2446` package apart from BUILD_INFO |
+| QA `dev_smoke.py --identities` (two synthetic managers) | 15/15, JSON `459014d1…` |
+| `dev_acceptance.py` | 13/13 |
+| Ledger before/after | unchanged (252/2/4, audit 26, nodes 7) |
+| Main CI 47276692174 | attempt 1: 1 flaky WebKit support-widget test; attempt 2: success |
+
 ## 2026-12-04 (c): DEV baseline after the #83 merge (`ab309f2`)
 | Check | Result |
 | --- | --- |
