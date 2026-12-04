@@ -101,9 +101,15 @@ def readonly_source():
     original = connection.transaction
     with psycopg.connect(os.environ['DATABASE_URL'], row_factory=dict_row, connect_timeout=5,
                          options='-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=1000 -c transaction_timeout=25000') as conn:
-        conn.execute('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        # psycopg opens its own transaction before the first execute, so an
+        # explicit BEGIN would be ignored ("already a transaction in progress")
+        # and the batch would silently run at READ COMMITTED. Configure the
+        # connection instead; its implicit BEGIN then carries these settings.
+        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        conn.read_only = True
         conn.execute("SET LOCAL TIME ZONE 'UTC'")
         assert conn.execute('SHOW transaction_read_only').fetchone()['transaction_read_only'] == 'on'
+        assert conn.execute('SHOW transaction_isolation').fetchone()['transaction_isolation'] == 'repeatable read'
         @contextmanager
         def shared():
             yield conn

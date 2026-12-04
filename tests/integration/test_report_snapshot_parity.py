@@ -65,6 +65,29 @@ def test_worker_database_rejects_writes_even_with_test_owner_credential(monkeypa
             fetch("UPDATE work_sessions SET good_qty=good_qty WHERE false RETURNING id")
 
 
+def test_worker_batch_reads_one_repeatable_read_snapshot(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / 'services/report-assistant'))
+    from snapshot_worker import readonly_source
+    import os
+    url = os.environ['DATABASE_URL']
+    with psycopg.connect(url, autocommit=True) as other:
+        other.execute('DROP TABLE IF EXISTS report_snapshot_isolation_probe')
+        other.execute('CREATE TABLE report_snapshot_isolation_probe(x int)')
+    try:
+        with readonly_source() as (_repo, fetch):
+            assert fetch('SHOW transaction_isolation')[0]['transaction_isolation'] == 'repeatable read'
+            assert fetch('SELECT count(*) AS n FROM report_snapshot_isolation_probe')[0]['n'] == 0
+            # Committed by another connection in the middle of the batch.
+            with psycopg.connect(url, autocommit=True) as other:
+                other.execute('INSERT INTO report_snapshot_isolation_probe VALUES (1)')
+            assert fetch('SELECT count(*) AS n FROM report_snapshot_isolation_probe')[0]['n'] == 0
+        with readonly_source() as (_repo, fetch):
+            assert fetch('SELECT count(*) AS n FROM report_snapshot_isolation_probe')[0]['n'] == 1
+    finally:
+        with psycopg.connect(url, autocommit=True) as other:
+            other.execute('DROP TABLE IF EXISTS report_snapshot_isolation_probe')
+
+
 def test_real_stale_login_role_is_denied_for_preview_chat_and_download(db, api, monkeypatch, tmp_path):
     import importlib.util
     import threading
