@@ -57,7 +57,7 @@ from mesflow.db.repositories.analytics import KioskEventRepository
 from mesflow.db.repositories.exceptions import ExceptionRepository
 from mesflow.domain.errors import PermissionDeniedError
 from mesflow.domain.qr_identity import AmbiguousEmployeeQR, AmbiguousOperationQR
-from mesflow.web.execution import _legacy_kiosk_identity, KioskRepositoryLookup
+from mesflow.web.execution import _legacy_kiosk_identity, _heartbeat_details, KioskRepositoryLookup
 
 bp = Blueprint('kiosk_v2', __name__, url_prefix='/api/kiosk/v2')
 
@@ -823,7 +823,13 @@ def heartbeat():
     device_id = str(body.get('device_id') or '').strip()
     if device_id:
         try:
-            _legacy_kiosk_identity({'device_uuid': device_id})
+            identity = _legacy_kiosk_identity({'device_uuid': device_id})
+            # Same rule as /api/station/heartbeat: without this identity's
+            # current X-Kiosk-Token nothing but the "unverified heartbeat
+            # seen" marker is written (no identity, network or liveness).
+            if not KioskRepository.token_matches(identity.get('token_hash'), request.headers.get('X-Kiosk-Token')):
+                KioskRepository().record_unverified_heartbeat(device_id)
+                return jsonify(accepted=True, details_verified=False)
             KioskRepository().heartbeat(device_id, {
                 'ui_state': body.get('ui_state') or 'UNKNOWN',
                 'health_state': 'ERROR' if body.get('last_error') else 'OK',
@@ -838,7 +844,7 @@ def heartbeat():
                 'boot_id': body.get('boot_id') or '',
                 'uptime_seconds': body.get('uptime_seconds') or 0,
                 'boot_reason': body.get('boot_reason') or '',
-            })
+            }, details=_heartbeat_details(body, device_id))
         except PermissionDeniedError as exc:
             # Same \uXXXX-escaping regression/fix as bootstrap()'s own
             # PermissionDeniedError branch above -- see its comment.
