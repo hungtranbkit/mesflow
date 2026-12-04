@@ -331,3 +331,16 @@ def test_r10_activation_without_second_path_record_is_flagged_on_main(node, db, 
     r = decide(approver, n, ids, p['manifest_sha256'], note='QA: second path confirmed by phone after the fact')
     assert r.status_code == 200, r.text
     assert len(_sessions(db, n['employee_id'])) == 1
+
+
+# --- R11: two real identities on the flag-ON API (I5) ------------------------------------------
+
+def test_r11_flag_on_api_refuses_test_auto_login():
+    """Four-eyes is only meaningful if nobody can become admin without credentials."""
+    import requests
+    base = API.rsplit('/api/standby/v1', 1)[0]
+    r = requests.post(f'{base}/api/auth/test-auto-login', json={}, timeout=10)
+    assert r.status_code == 403, f'flag-ON API hands out sessions via test-auto-login: {r.status_code} {r.text[:200]}'
+    s = requests.Session()
+    assert s.get(f'{API}/admin/preview', params={'node_id': 'x', 'station_code': 'x', 'action': 'apply'},
+                 timeout=10).status_code in (401, 403)
