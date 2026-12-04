@@ -18,13 +18,14 @@
 | SB-P0-08 | Fault drill DEV: Main crash, DB treo, WAN (probe), mất điện, lost ACK, phân vùng, stale/QC, đĩa đầy, rollback Main, 72 h capacity, không ghi standby lúc thường, đường online giữ nguyên | SB-P0-02..07 | DONE (DEV) | `TEST-MATRIX.md`; số liệu trên Dell, không phải laptop |
 | SB-P0-09 | **Nghiệm thu trên laptop Web Kiosk thật** (cài gói, systemd, mask sleep, đo pin, camera thật, máy quét USB thật, Firefox kiosk loopback) | SB-P0-08 + **go của owner + quyền truy cập laptop** | BLOCKED | chưa có truy cập/go; không cài lên laptop trong task này |
 | SB-P0-11 | Rev.2: staging-first (cả `CONFIRMED_LOCAL`), bốn mắt (F1), RETRY/REJECTED_ON_APPLY hành động được (F2), DRAINING/FROZEN + mốc đóng băng (L06), `UNKNOWN_PRIOR_OUTCOME` (L07), EFBIG (F4), console admin tối thiểu, audit append-only | QA #82 + quyết định admin | DONE | `TEST-MATRIX.md` mục Rev.2; QA rebind 8/8 e2e + 12/12 laptop |
-| SB-P0-10 | Deploy Main có cờ OFF (rồi bật ở PROD-TEST) theo digest; preflight read-only | review PR + #73 merge + go owner | BLOCKED | không deploy trong task này |
+| SB-P0-12 | F5 mức 1: `second_path` bắt buộc khi bật, fail-closed mặc định; tích hợp `main` sau #73 merge (`e25f3cb`); release `71.0.0.401` + manifest | admin 2026-12-04 | DONE | node `test_f5_*`; E2E; `docs/operations/RELEASE_LOCAL_STANDBY_20261204.md` |
+| SB-P0-10 | Deploy Main có cờ OFF (rồi bật ở PROD-TEST) theo digest; preflight read-only | review PR + go owner (#73 đã merge `e25f3cb`) | BLOCKED | không deploy production; DEV cô lập: xem TEST-MATRIX |
 
 ## P1
 | ID | Hạng mục | Phụ thuộc | Ước lượng |
 | --- | --- | --- | --- |
 | SB-P1-01 | UI admin đầy đủ trong app chính (menu, quyền chi tiết, cấp/thu hồi grant, tải lên PIN, lọc/tìm). Console tối thiểu đã DONE ở SB-P0-11 | SB-P0-11 | 2 d |
-| SB-P1-10 | "Đường thứ hai" khi bật (F5): xác nhận qua điện thoại/máy khác, nếu owner yêu cầu | quyết định owner | 1 d |
+| SB-P1-10 | F5 mức 2: xác nhận đường thứ hai **kiểm chứng được** (điện thoại ký/Main thứ hai). Mức 1, khai báo bắt buộc fail-closed, đã DONE (SB-P0-12) | quyết định owner | 1 d |
 | SB-P1-11 | P1 #81 §6.3: `kiosk.js` lưu `request_id` treo và chuyển sang trang khẩn cấp kèm `prior_request_id`, để Main tra chính xác thay vì theo cửa sổ thời gian | SB-P0-11 | 2 d |
 | SB-P1-02 | Bind LAN/hotspot cho ESP và máy khác: TLS (CA nội bộ), ACL, token thiết bị do node cấp; hiện node chỉ cho loopback | SB-P0-02 | 4 d |
 | SB-P1-03 | ESP32 DEV integration (sau web MVP): ESP trên hotspot ghi vào node khi emergency, dùng switch có journal (ESP #63) và cơ chế ACK hiện có; **không flash production** | SB-P1-02 + ESP G1–G4 (hardware lane) | 5 d |
@@ -44,7 +45,7 @@ P1-02 → P1-03 (ESP).
    - cho phép cài DEV package lên laptop Web Kiosk thật và có kênh truy cập;
    - chỉ định laptop và trạm dùng để nghiệm thu.
 2. **Admin MESFlow:**
-   - review và merge #73, rồi PR này;
+   - review và merge PR này (#73 đã merge 2026-12-04, `e25f3cb`);
    - xác nhận ADR-002 rev.2 (staging-first, bốn mắt) như quyết định chính thức;
    - quyết định thời điểm deploy Main có cờ OFF.
 3. **Hardware lane:** nghiệm thu ESP G1–G4 trước SB-P1-03.

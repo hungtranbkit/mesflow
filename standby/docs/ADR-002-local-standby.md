@@ -87,7 +87,7 @@
   - ESP chưa tích hợp.
   - Chưa có Windows.
   - Chưa nghiệm thu trên laptop thật.
-  - Chưa có "đường thứ hai" bắt buộc khi bật (F5, chấp nhận nếu owner duyệt).
+  - "Đường thứ hai" (F5) là **khai báo bắt buộc** của người bật (4G / máy khác / admin xác nhận + ghi kết quả), không phải bằng chứng máy kiểm chứng được. Xác nhận ngoài băng (điện thoại ký, Main thứ hai) vẫn là SB-P1-10.
   - Cờ compat tokenless trên production chưa xác minh (F6, ngoài code standby).
   - UI admin hiện ở mức tối thiểu: console `/api/standby/v1/admin/console`.
 
@@ -108,5 +108,5 @@
 | F3 / L07 | không có cờ theo cửa sổ thời gian / người vận hành | mục 9 | node `test_unknown_prior_outcome_flag…`; QA L07 **pass** với binding truyền `prior_unknown` |
 | L06 drain | không có DRAINING | mục 8 | node `test_drain_blocks_new_start…`, `test_force_freeze…`; QA L06 **pass** (binding `drain` + receipt ký) |
 | F4 | EFBIG xếp `STORAGE_ERROR` | `SQLITE_IOERR_WRITE` (778) cũng là `DISK_FULL_READONLY` | node `test_write_failure_eacces_vs_efbig…` |
-| F5 | không có đường thứ hai | không đổi, cần owner quyết | — |
+| F5 | không có đường thứ hai | **Fail-closed mặc định** (admin 2026-12-04): `activate` cần `second_path ∈ {PHONE_4G, OTHER_DEVICE, ADMIN_CONFIRMED}` + `second_path_note` (≥3 ký tự), thiếu → 409 `SECOND_PATH_UNVERIFIED`, không ghi gì. Lưu trong `main_probe.second_path` và gửi lên Main cùng mỗi item import. Chỉ tắt bằng cấu hình tường minh `require_second_path=false` (quyết định owner) | node `test_f5_*` (6); E2E `activation.f5_second_path_required`; Playwright chọn đường thứ hai |
 | F6 | snapshot legacy ẩn danh trên API compat | ngoài phạm vi (production flag cần người có quyền xác minh) | — |

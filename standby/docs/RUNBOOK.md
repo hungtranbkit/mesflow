@@ -28,12 +28,15 @@
   - `KHÓA GHI`: xem RB-6.
 
 ## RB-2 Kích hoạt khẩn cấp (tổ trưởng, quản lý hoặc admin)
-1. **Xác minh Main lỗi:** kiosk Main báo lỗi hoặc không tải, và IT/admin đã được báo. Ghi giờ.
+1. **Xác minh Main lỗi bằng hai đường:**
+   - kiosk Main báo lỗi hoặc không tải, và IT/admin đã được báo. Ghi giờ;
+   - **đường thứ hai (bắt buộc):** mở Main bằng điện thoại 4G (tắt Wi‑Fi xưởng), hoặc từ một máy khác, hoặc admin/IT xác nhận Main sự cố. Nếu đường thứ hai vẫn vào Main được: **không kích hoạt**, lỗi nằm ở mạng/laptop này.
 2. **Chuyển trình duyệt sang trang standby:** trên laptop, mở `http://127.0.0.1:8765/` (bookmark "Standby"). Trang hiển thị **Chế độ thường**.
 3. **Kích hoạt:**
    1. Chọn đúng trạm, mở *Kích hoạt chế độ khẩn cấp*.
    2. Nhập tài khoản, PIN standby và lý do (giờ, triệu chứng, đã báo ai).
-   3. Tick *Đã xác minh Main lỗi*.
+   3. Chọn *Đã kiểm tra Main bằng đường thứ hai* và ghi kết quả (VD "4G 08:12 cũng lỗi"). Thiếu thì máy từ chối `SECOND_PATH_UNVERIFIED`.
+   4. Tick *Đã xác minh Main lỗi*.
 4. **Máy tự kiểm tra Main:**
    - Nếu Main còn `ready`, máy **từ chối**: quay lại kiosk Main.
    - Chỉ admin được tick *Main vẫn trả lời nhưng xưởng không dùng được*. Khi đó **mọi giao dịch là TẠM**.

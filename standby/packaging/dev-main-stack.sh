@@ -4,6 +4,8 @@
 # data, never production secrets: the signing seed is generated per run.
 #   dev-main-stack.sh up <prefix> <app-image>   -> prints env lines (IPs, key)
 #   dev-main-stack.sh down <prefix>
+# Optional: PORT_ON / PORT_OFF publish the flag-ON / flag-OFF APIs on
+# 127.0.0.1 only (never 0.0.0.0) so a browser on this host can open them.
 set -euo pipefail
 cmd=${1:?up|down}; P=${2:?prefix}; IMG=${3:-mesflow-app:standby-dev}
 STATE=${STANDBY_DEV_STATE:-$HOME/.cache/mesflow-standby-dev}/$P
@@ -26,7 +28,10 @@ common=(--network bridge -e MESFLOW_ENV=test -e DATABASE_URL=$DB -e WORKSHOP_DAT
   -e MESFLOW_SECRET_KEY="$(python3 -c 'import secrets;print(secrets.token_hex(24))')" -e WORKSHOP_COOKIE_SECURE=0
   -e MESFLOW_ADMIN_USERNAME=admin -e MESFLOW_ADMIN_PASSWORD="$PW" -e MESFLOW_TIMEZONE=Asia/Ho_Chi_Minh
   -e MESFLOW_INTERNAL_API_TOKEN=dev-internal-token -e MESFLOW_ENABLE_FORCE_DELETE_PO=1)
-docker run -d --name "$P-api" "${common[@]}" -e MESFLOW_DEPLOYMENT_ID="$P" -e MESFLOW_STANDBY_ENABLED=1 \
+pub_on=(); pub_off=()
+[ -n "${PORT_ON:-}" ] && pub_on=(-p "127.0.0.1:$PORT_ON:8080")
+[ -n "${PORT_OFF:-}" ] && pub_off=(-p "127.0.0.1:$PORT_OFF:8080")
+docker run -d --name "$P-api" "${pub_on[@]}" "${common[@]}" -e MESFLOW_DEPLOYMENT_ID="$P" -e MESFLOW_STANDBY_ENABLED=1 \
   -e MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=1 -e MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1 -e MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe \
   -e MESFLOW_STANDBY_SIGNING_KEY="$KEY" -e MESFLOW_STANDBY_KEY_ID=dev-k1 -e MESFLOW_STANDBY_SITE_ID=SITE-DEV \
   -e MESFLOW_TEST_AUTO_LOGIN=1 -e MESFLOW_TEST_AUTO_LOGIN_USERNAME=admin "$IMG" >/dev/null
@@ -34,7 +39,7 @@ API=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$P-api
 for i in $(seq 1 60); do curl -fsS -m 3 "http://$API:8080/api/system/ready" >/dev/null 2>&1 && break; sleep 2; done
 # second API, same DB, production defaults like compose.test.yml strict: standby flag
 # absent (OFF), legacy autobind OFF, tokenless kiosk routes OFF, token enforcement default (enforce)
-docker run -d --name "$P-strict" "${common[@]}" -e MESFLOW_DEPLOYMENT_ID="$P-strict" -e MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=0 "$IMG" >/dev/null
+docker run -d --name "$P-strict" "${pub_off[@]}" "${common[@]}" -e MESFLOW_DEPLOYMENT_ID="$P-strict" -e MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=0 "$IMG" >/dev/null
 STRICT=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$P-strict")
 for i in $(seq 1 60); do curl -fsS -m 3 "http://$STRICT:8080/api/system/ready" >/dev/null 2>&1 && break; sleep 2; done
 echo "PGIP=$PGIP"; echo "API=http://$API:8080"; echo "STRICT=http://$STRICT:8080"

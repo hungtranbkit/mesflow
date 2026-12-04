@@ -1,4 +1,4 @@
-# Local Standby: contracts v1.1 (staging-first, four-eyes, drain/freeze)
+# Local Standby: contracts v1.2 (staging-first, four-eyes, drain/freeze, F5 second path)
 
 This is a public repository. No hosts, IPs, Wi‑Fi names, device IDs or secrets appear here.
 
@@ -44,6 +44,11 @@ This is a public repository. No hosts, IPs, Wi‑Fi names, device IDs or secrets
   - `PROVISIONAL`: reasons are `OWNERSHIP_UNVERIFIED`, `ACTIVATION_PROVISIONAL`, `SNAPSHOT_STALE`, `MAIN_SESSION_STATE_UNKNOWN`, `START_PROVISIONAL`, `SNAPSHOT_EXPIRED` (FINISH only).
   - `REJECTED`: reasons are `QC_HOLD`, `OP_NOT_STARTABLE:<why>`, `EMPLOYEE_UNKNOWN`, `EMPLOYEE_REVOKED`, `OP_UNKNOWN`, `AMBIGUOUS_*`, `ALREADY_OPEN`, `SNAPSHOT_EXPIRED` (START), `QTY_INVALID`, `SESSION_UNKNOWN_OR_CLOSED`, `SESSION_KEY_REQUIRED`.
 - **Session keys:** `LS:<START event_id>` for a session started on the standby; `MAIN:<work_session id>` to finish a Main session from the snapshot (always PROVISIONAL).
+
+## Emergency activation on the node (loopback)
+- `POST /standby/v1/emergency/activate {station_code, username, pin, reason (>=5), second_path, second_path_note (>=3), partition_override?}`.
+- **F5, fail closed by default:** `second_path` must be `PHONE_4G`, `OTHER_DEVICE` or `ADMIN_CONFIRMED`; otherwise `409 SECOND_PATH_UNVERIFIED` and nothing is written. Only `require_second_path=false` in the node config (an owner decision) disables it.
+- The attestation is stored as `main_probe.second_path {path, note}` (or `{path: NOT_REQUIRED_BY_CONFIG}`) and reaches Main in every import item's `activation.main_probe`.
 
 ## Emergency lifecycle on the node (loopback)
 - `POST /standby/v1/emergency/drain {station_code, username, pin, reason}` moves ACTIVE → DRAINING. With no open session it goes straight to FROZEN.
