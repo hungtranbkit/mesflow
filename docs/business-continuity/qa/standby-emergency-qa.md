@@ -387,6 +387,35 @@ Chỉ laptop/VM **DEV**, Main **DEV**, dữ liệu tổng hợp. Ghi commit SHA,
   - `timeout-minutes` của CI đủ cho suite đầy đủ (run 47249497424 chạm trần 40 phút).
 - Production cũng cần owner go theo SB-P0-10; flag vẫn OFF.
 
+### 13.2 Regression độc lập cho các fix I7 / I9 / F5-bool / I8 / I5 (task Dell dt_18c599edc50f4b1c; QA dt_059b3403587743a1)
+
+**Test mới trên #82** (`4755f9f`, `cea7c22`; không xfail):
+
+| Test | Hợp đồng kiểm tra |
+| --- | --- |
+| `tests/integration/test_standby_downgrade_guard_qa_pg.py` (scratch DB) | **I7.** Có ≥1 dòng ở `standby_audit` / `standby_decisions` / `standby_import_events` / `standby_activations` / `standby_handbacks` → `alembic downgrade 0063` exit ≠ 0, version giữ `0064`, đủ 8 bảng, số dòng và audit **y hệt** (từ chối theo transaction, không xóa dở). Schema rỗng → downgrade thành công rồi upgrade lại được. **Race:** writer giữ transaction có 1 dòng audit, downgrade chạy, writer commit → downgrade phải từ chối và dòng phải còn. Kiểu check-then-DROP không lock sẽ fail ở đây. |
+| `tests/test_standby_qa_gates_unit.py` | **F5-bool:** giá trị lạ (`on`, `ON`, `maybe`, `""`, `2`, `enable`, `tru`; JSON `"on"`, `2`, `null`, `[]`, `"off "`) cho `require_second_path` / `tls_verify` → `ValueError` hoặc giữ mặc định an toàn `True`; `1/true/0/false` vẫn hoạt động. **I9:** `scripts/test/*.sh` chạy `standby/tests`; `timeout-minutes` ≥ 60. **I8:** nhánh `--rollback` không chọn theo mtime (`ls -t`), có kiểm `schema`. **I5:** **chạy thật** `dev-main-stack.sh up` với `docker`/`curl` giả trên PATH; mọi container API không có `MESFLOW_TEST_AUTO_LOGIN=1` (hay auto-login khác) và chỉ publish `127.0.0.1`. Guard của tool smoke. |
+| `test_standby_regress_qa_pg.py::test_r11_…` | API flag-ON trả 403 cho `/api/auth/test-auto-login`; `/admin/preview` ẩn danh → 401/403. Bốn mắt chỉ có nghĩa khi cần 2 danh tính thật. r2a–c kiểm activator ≠ approver. |
+| `tests/standby_qa/dev_smoke.py` (công cụ, không phải test CI) | Smoke DEV chỉ-đọc cho người sở hữu stack DEV cô lập chạy **tại chỗ** rồi dán JSON: ready/version/`migration_head` hai port; route OFF → 404; snapshot không token → 401; preview ẩn danh → 401/403; test-auto-login → 403. Với `--identities`: 2 tài khoản khác nhau đăng nhập, vai trò admin/manager (mật khẩu đọc từ env, không in ra). Từ chối URL không phải loopback/private và mọi `mesflow.net`. |
+
+**Tái hiện trên `5a092f2`:**
+- **Local:** `test_standby_qa_gates_unit.py` 24 fail đúng lý do / 11 pass.
+- **CI targeted** (`qa/standby-targeted-5a092f2` @ `e2075de` = `5a092f2` + #82 `4755f9f` + commit QA-only thu hẹp `run-all.sh` vào các file standby QA, bỏ Playwright, **không bao giờ merge**): **run 47257860733: 30 failed, 84 passed, 0 skip.**
+  - 30 fail đúng như mong đợi: 19 F5-bool, I9 ×2, I8 ×2, I5, I7 nonempty ×5 (`downgrade DROPPED a non-empty standby ledger (…)`), I7 race (`downgrade succeeded although a ledger row was committed meanwhile`).
+  - Pass: I7 empty, r1–r11, e2e 5, migration order, laptop L01–L12, harness.
+- Đây chỉ là bằng chứng "test bắt được lỗi", **không** thay cho full CI.
+
+**Bind SHA fix:**
+- Đến lúc ghi, #83 head vẫn `5a092f2`; Dell chưa push fix (dt_18c599edc50f4b1c).
+- **Điều kiện tiên quyết:** khi có SHA mới `X`, chạy full CI trên `X` + #82 (nhánh `qa/standby-fix-<X>`). Toàn bộ test trên phải xanh, 0 xfail, và `timeout-minutes` mới phải đủ để Playwright chạy hết.
+- Nếu Dell chọn hợp đồng khác (ví dụ downgrade chỉ chặn ledger nhưng cho xóa config node/grant, hoặc cờ override rõ ràng), QA điều chỉnh test theo hợp đồng **đã ghi trong manifest**, không nới lỏng tiêu chí "không mất audit/ledger".
+
+**Go/No-go merge (hiện tại):**
+- **#83 @ `5a092f2`: NO-GO merge** cho tới khi Dell push fix và full CI xanh. Theo yêu cầu admin, I7/I9/F5-bool/I8/I5 là điều kiện. Các test trên đang đỏ trên `5a092f2`.
+- **#82 @ `cea7c22`:** merge sạch sau #83 (merge-tree không conflict; diff chỉ `tests/` + QA docs). Nhưng **không được merge trước khi #83 chứa fix**: các test mới sẽ đỏ trên `main` ngay khi #83 `5a092f2` vào. **GO cho #82 chỉ khi** full CI xanh trên commit `main` + #83 (fix) + #82.
+- **DEV smoke độc lập:** vẫn thiếu. DEV `sbdev401` là loopback trên máy Dell. Cách hợp lệ: Dell chạy `dev_smoke.py` tại chỗ (kể cả `--identities` với 2 tài khoản thật, sau khi stack bỏ auto-login) rồi dán JSON lên #83. QA **không** yêu cầu publish service loopback ra mạng.
+- **Production:** NO-GO (không đổi). Không deploy, không flash, không đụng laptop xưởng.
+
 ## 14. Còn pending
 - **Bench phần cứng/VM DEV** (§12): chưa chạy, vì lane này không có thiết bị DEV. **Không** có nghiệm thu vật lý; không chạm laptop xưởng hay production.
 - **Merge:** chờ owner. #73 đã merge (`e25f3cb`); #83 merge sạch lên `main` (§13). QA không merge.
