@@ -1,6 +1,6 @@
 {
   "name": "MESFlow",
-  "version": "71.0.0.399",
+  "version": "71.0.0.401",
   "requires_migration": true,
   "phase": "web-agent-production",
   "database": "postgresql-only",

@@ -146,9 +146,9 @@ def heartbeat():
     body=request.get_json(silent=True) or {}
     try:
         identity=KioskRepository().verify_token(str(body.get('device_uuid','')),str(request.headers.get('X-Kiosk-Token','')))
-        status=KioskRepository().heartbeat(str(body['device_uuid']),body)
+        status=KioskRepository().heartbeat(str(body['device_uuid']),body,details=_heartbeat_details(body,str(identity['device_uuid'])))
         display_number=status.pop('display_number',None)
-        return jsonify(ok=True,status=status,device_name=identity.get('device_name') or '',display_number=display_number)
+        return jsonify(ok=True,status=status,device_name=identity.get('device_name') or '',display_number=display_number,details_verified=True)
     except Exception as exc: return err(exc)
 @bp.get('/work-sessions')
 @login_required
@@ -558,6 +558,22 @@ def legacy_kiosk_bind():
         return jsonify(ok=True,kiosk_token=token,device_uuid=row['device_uuid'],device_id=str(body.get('device_id') or row['device_uuid']),device_name=row.get('device_name'),display_number=row.get('display_number'),station_id=row.get('station_id'),station_code=(station or {}).get('code') if station else body.get('station_code'),enabled=row['status']=='ACTIVE',config_version=1,cluster_id=generation['cluster_id'],generation_id=generation['generation_id'])
     except Exception as exc: return err(exc)
 
+def _heartbeat_details(body,identity_uuid):
+    """Validated device details (ESP #64 flat contract v1) plus the origin
+    this server observed the request on -- kept apart from the device's own
+    claim of its configured server. Only called after the kiosk token was
+    proven for `identity_uuid`; a body naming another device_uuid gets no
+    device details stored."""
+    import logging
+    from mesflow.core.config import settings
+    from mesflow.domain import kiosk_details
+    details=kiosk_details.from_heartbeat(body,identity_uuid)
+    if details.pop('uuid_mismatch',False):
+        logging.getLogger(__name__).warning('heartbeat device_uuid does not match the authenticated kiosk %s; details ignored',identity_uuid)
+    details['observed_server_origin']=kiosk_details.observed_origin(
+        request.scheme,request.host or '',request.headers.get('X-Forwarded-Proto',''),settings.trusted_proxy_count>0)
+    return details
+
 @bp.post('/station/heartbeat')
 def legacy_station_heartbeat():
     body=request.get_json(silent=True) or {}
@@ -577,7 +593,18 @@ def legacy_station_heartbeat():
           'boot_id':body.get('boot_id') or '',
           'uptime_seconds':body.get('uptime_seconds') or 0,
           'boot_reason':body.get('boot_reason') or ''}
-        status=KioskRepository().heartbeat(device,mapped)
+        # Only a heartbeat carrying THIS identity's current token may refresh
+        # the identity, its network details or its online state. Old firmware
+        # (or anyone who knows the public device_uuid) without the token still
+        # gets the same 200 response shape -- so no fielded kiosk is pushed
+        # into a rebind loop -- but only the "unverified heartbeat seen"
+        # marker moves; the dashboard shows that kiosk as unverified/offline.
+        verified=KioskRepository.token_matches(identity.get('token_hash'),request.headers.get('X-Kiosk-Token'))
+        if verified:
+            status=KioskRepository().heartbeat(device,mapped,details=_heartbeat_details(body,device))
+        else:
+            KioskRepository().record_unverified_heartbeat(device)
+            status={'device_uuid':device,'details_verified':False,'display_number':identity.get('display_number')}
         # DR reconciliation trigger (audit section 6/8): every heartbeat carries
         # the CURRENT cluster/generation. The kiosk compares generation_id to
         # what it stored at last bind/reconcile; a mismatch means it is now
@@ -589,7 +616,7 @@ def legacy_station_heartbeat():
         # kiosk channel: the ESP adopts it instead of any compiled default.
         ota=instance_identity.current()
         display_number=status.pop('display_number',None)
-        return jsonify(ok=True,enabled=True,config_version=1,status=status,device_name=identity.get('device_name') or '',display_number=display_number,cluster_id=generation['cluster_id'],generation_id=generation['generation_id'],
+        return jsonify(ok=True,enabled=True,config_version=1,status=status,details_verified=verified,device_name=identity.get('device_name') or '',display_number=display_number,cluster_id=generation['cluster_id'],generation_id=generation['generation_id'],
                        instance_id=ota['instance_id'],ota_agent_url=ota['ota_agent_url'] if ota['state']=='VERIFIED' else '')
     except Exception as exc: return err(exc)
 
@@ -649,7 +676,12 @@ def kiosk_offline_snapshot():
 @bp.get('/kiosk-management/overview')
 @roles_required('admin','manager')
 def kiosk_management_overview():
-    try:return jsonify(ok=True,**KioskRepository().management_overview())
+    try:
+        from mesflow.core.config import settings
+        # This server's own configured label, so the UI can compare a kiosk's
+        # claimed server against where it is actually being managed.
+        server={'environment':str(settings.environment or '')[:40],'role':str(settings.server_role or '')[:40]}
+        return jsonify(ok=True,server=server,**KioskRepository().management_overview())
     except Exception as exc:return err(exc)
 
 @bp.get('/kiosk-management/<path:device_uuid>/events')

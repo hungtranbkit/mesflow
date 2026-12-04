@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MESFlow Standby</title>
+<link rel="stylesheet" href="/kiosk.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">MESFlow <span>Standby</span></div>
+  <label class="station">Trạm <select id="station"></select></label>
+  <span id="modeBadge" class="badge">…</span>
+  <span id="snapInfo" class="meta"></span>
+  <span id="journalInfo" class="meta"></span>
+  <a class="meta" href="/dashboard.html">Trạng thái</a>
+</header>
+
+<main>
+  <section id="normalView" hidden>
+    <div class="notice">
+      <h1>Chế độ thường</h1>
+      <p>Hãy dùng <b>kiosk chính (Main)</b> như mọi ngày. Máy này chỉ giữ bản sao dữ liệu đã ký để dùng khi Main lỗi; nó <b>không ghi</b> giao dịch nào.</p>
+    </div>
+    <details id="activateBox" class="card">
+      <summary>Kích hoạt chế độ khẩn cấp (tổ trưởng / quản lý / admin)</summary>
+      <p class="warn">Chỉ kích hoạt khi đã xác minh Main không ghi được. Máy sẽ tự kiểm tra Main; nếu Main còn hoạt động, yêu cầu sẽ bị từ chối.</p>
+      <form id="activateForm" autocomplete="off">
+        <label>Tài khoản <input name="username" required></label>
+        <label>Mã PIN standby <input name="pin" type="password" required minlength="8"></label>
+        <label>Lý do <input name="reason" required minlength="5" placeholder="VD: Main không phản hồi, đã báo IT lúc 08:10"></label>
+        <label>Đã kiểm tra Main bằng đường thứ hai
+          <select name="second_path" required>
+            <option value="">-- chọn --</option>
+            <option value="PHONE_4G">Điện thoại 4G (không qua mạng xưởng)</option>
+            <option value="OTHER_DEVICE">Máy khác trong xưởng</option>
+            <option value="ADMIN_CONFIRMED">Admin/IT xác nhận Main sự cố</option>
+          </select></label>
+        <label>Kết quả kiểm tra <input name="second_path_note" required minlength="3" placeholder="VD: 4G mở mesflow lúc 08:12 cũng lỗi"></label>
+        <label class="check"><input name="confirmed" type="checkbox" required> Tôi đã xác minh Main lỗi</label>
+        <label class="check"><input name="partition_override" type="checkbox"> Main vẫn trả lời nhưng xưởng không dùng được (chỉ admin; mọi giao dịch sẽ là <b>tạm</b>)</label>
+        <button type="submit" class="danger">Kích hoạt khẩn cấp</button>
+      </form>
+    </details>
+  </section>
+
+  <section id="emergencyView" hidden>
+    <div class="banner">CHẾ ĐỘ KHẨN CẤP: dữ liệu TẠM, chờ duyệt. Giao dịch chỉ được lưu tại máy này; nó chỉ thành sản lượng chính thức khi người thứ hai duyệt trên Main.</div>
+    <div id="drainBanner" class="banner drain" hidden>ĐANG DỪNG NHẬN VIỆC MỚI: chỉ kết thúc các phiên đang mở. Trạm tự đóng băng khi hết phiên mở.</div>
+    <div class="grid">
+      <div class="card scan">
+        <h2 id="stepTitle">1. Quét thẻ nhân viên</h2>
+        <form id="scanForm" autocomplete="off">
+          <input id="scanInput" placeholder="Quét bằng máy quét USB, camera, hoặc gõ tay rồi Enter" autofocus>
+          <label class="check"><input id="priorUnknown" type="checkbox"> Lần quét trước khi khẩn cấp chưa rõ kết quả (Main sẽ kiểm tra trùng)</label>
+          <div class="row">
+            <button type="button" id="cameraBtn">Camera</button>
+            <button type="button" id="resetBtn">Làm lại</button>
+            <select id="sourceSel" title="Nguồn nhập"><option value="USB_HID">Máy quét USB</option><option value="MANUAL">Gõ tay</option><option value="CAMERA">Camera</option></select>
+          </div>
+        </form>
+        <video id="video" playsinline muted hidden></video>
+        <canvas id="canvas" hidden></canvas>
+        <p id="scanState" class="meta"></p>
+      </div>
+      <div class="card">
+        <h2>Phiên đang mở (tại máy này)</h2>
+        <ul id="sessions" class="list"></ul>
+        <form id="finishForm" hidden>
+          <p id="finishWho"></p>
+          <label>Đạt <input name="good_qty" type="number" min="0" max="100000" value="0" required></label>
+          <label>Lỗi <input name="defect_qty" type="number" min="0" max="100000" value="0" required></label>
+          <label>Sửa <input name="rework_qty" type="number" min="0" max="100000" value="0" required></label>
+          <button type="submit">Kết thúc phiên</button>
+          <button type="button" id="finishCancel">Hủy</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2>Kết quả gần đây</h2>
+        <ul id="results" class="list"></ul>
+        <p id="outboxInfo" class="meta"></p>
+        <ul id="syncInfo" class="list"></ul>
+      </div>
+    </div>
+    <details class="card">
+      <summary>Dừng nhận việc mới (tổ trưởng / quản lý / admin)</summary>
+      <p>Bước 1 trước khi bàn giao về Main: không nhận BẮT ĐẦU mới, chỉ kết thúc phiên đang mở. Khi hết phiên mở, trạm tự <b>đóng băng</b> (mốc seq cuối được chốt).</p>
+      <form id="drainForm" autocomplete="off" data-op="emergency/drain">
+        <label>Tài khoản <input name="username" required></label>
+        <label>Mã PIN standby <input name="pin" type="password" required minlength="8"></label>
+        <label>Lý do <input name="reason" required minlength="5" placeholder="VD: Main đã phục hồi lúc 10:20"></label>
+        <button type="submit">Dừng nhận việc mới</button>
+      </form>
+      <form id="freezeForm" autocomplete="off" data-op="emergency/freeze" hidden>
+        <p class="warn">Còn phiên không thể kết thúc tại đây? Đóng băng ngay: các phiên đó được chuyển sang Main (áp START rồi kết thúc trên Main).</p>
+        <label>Tài khoản <input name="username" required></label>
+        <label>Mã PIN standby <input name="pin" type="password" required minlength="8"></label>
+        <label>Lý do <input name="reason" required minlength="5"></label>
+        <button type="submit" class="danger">Đóng băng ngay</button>
+      </form>
+    </details>
+    <details class="card">
+      <summary>Main đã phục hồi: gửi lên staging của Main</summary>
+      <p>Gửi lên Main chỉ đưa vào <b>staging</b> (chưa chính thức). Người thứ hai duyệt trên Main.</p>
+      <div class="row">
+        <button type="button" data-op="sync/upload">Gửi lên staging Main</button>
+        <button type="button" data-op="sync/ledger">Xem Main đã duyệt gì</button>
+        <button type="button" data-op="backup">Sao lưu</button>
+      </div>
+      <pre id="opOut" class="out"></pre>
+    </details>
+  </section>
+  <section id="frozenView" hidden>
+    <div class="notice"><h1>Trạm đã đóng băng</h1>
+      <p id="frozenInfo"></p>
+      <p>Không nhận giao dịch nào nữa. Gửi hết lên Main, chờ người thứ hai duyệt từng sự kiện, rồi yêu cầu bàn giao. Máy <b>không</b> tự quay về chế độ thường.</p>
+      <ul id="frozenSync" class="list"></ul>
+      <div class="row">
+        <button type="button" data-op="sync/upload">1. Gửi lên staging Main</button>
+        <button type="button" data-op="sync/reconcile">2. Đối soát tới mốc đóng băng</button>
+        <button type="button" data-op="handback/request">3. Yêu cầu bàn giao</button>
+        <button type="button" data-op="handback/poll">4. Kiểm tra duyệt</button>
+      </div>
+      <pre class="out" id="frozenOut"></pre></div>
+  </section>
+  <section id="handbackView" hidden>
+    <div class="notice"><h1>Đang chờ Main duyệt bàn giao</h1><p>Không nhận giao dịch mới tại máy này. Một người khác người đã bật khẩn cấp duyệt trên Main; máy không tự quay lại.</p>
+      <button type="button" data-op="handback/poll">Kiểm tra duyệt</button><pre class="out" id="hbOut"></pre></div>
+  </section>
+  <p id="toast" class="toast" role="status" aria-live="polite"></p>
+</main>
+<script src="/vendor/jsqr-1.4.0.js"></script>
+<script src="/kiosk.js"></script>
+</body>
+</html>
