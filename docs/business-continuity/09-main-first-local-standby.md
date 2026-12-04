@@ -8,6 +8,15 @@
 
 > Repo public: không có IP, hostname, SSID, MAC, đường dẫn người dùng hay secret.
 
+> **Đã triển khai (cập nhật 2026-12-04):** quyết định này được hiện thực bởi **ADR-002** ([`standby/docs/ADR-002-local-standby.md`](../../standby/docs/ADR-002-local-standby.md), PR #83, merge `ab309f2`) cùng `standby/docs/CONTRACTS.md`, `RUNBOOK.md`, `TEST-MATRIX.md`. QA độc lập: [qa/standby-emergency-qa.md](qa/standby-emergency-qa.md) (PR #82). **Khi tài liệu này khác ADR-002/CONTRACTS, phần trong `standby/docs/` là chuẩn.** Khác biệt chính (PR #81, comment `7377606107`):
+> - route/flag: `/api/standby/v1/*`, `MESFLOW_STANDBY_ENABLED` (không phải `/api/emergency/v1/*`, `EMERGENCY_IMPORT_ENABLED`);
+> - cache: snapshot riêng **ký Ed25519** (`/api/standby/v1/snapshot`), không tái dùng `/api/kiosk/offline-snapshot`;
+> - fencing: **grant theo trạm có `epoch`** cấp trước + fence `max_seq` sau handback, thay cho claim F2/F3; không đổi hot path;
+> - lost ACK trên đường Main: phiên Main còn mở trong snapshot → `MAIN_SESSION_STATE_UNKNOWN` (provisional), không đổi `kiosk.js`.
+> - Giữ đúng như tài liệu này: import **chỉ vào staging**, apply **bốn mắt** (`EMG-<id>`), handback có duyệt, không tự failback, không bỏ qua QC.
+>
+> PR #80 (edge-first trên laptop, `08-laptop-edge-first.md`) đã **đóng vì bị thay thế**, không merge. Các mục "PR #80 §…" bên dưới tham chiếu nội dung đọc được trên PR đó.
+
 ## 1. Quyết định (tóm tắt)
 | # | Nội dung | Khác với rev.1 (edge-first) |
 | --- | --- | --- |

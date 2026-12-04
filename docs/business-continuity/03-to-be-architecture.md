@@ -1,5 +1,7 @@
 # 03: Kiến trúc TO-BE: Local Runtime độc lập
 
+> **ĐÃ BỊ THAY THẾ một phần (2026-12-03):** Toàn bộ kiến trúc "Local Runtime là nơi ghi chính" thuộc phương án edge-first, đã bị thay bằng **Main-first + Local Standby / Emergency on-demand** ([09](09-main-first-local-standby.md); hiện thực: [ADR-002](../../standby/docs/ADR-002-local-standby.md)). Giữ lại làm tham khảo.
+
 ## 1. Tổng quan
 ```mermaid
 flowchart LR

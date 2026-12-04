@@ -1,5 +1,7 @@
 # 07: Backlog P0/P1
 
+> **ĐÃ BỊ THAY THẾ một phần (2026-12-03):** Các hạng mục P0-02/P0-08 (outbox mọi sự kiện, web kiosk ghi qua LR) thuộc phương án edge-first, đã bị thay bằng **Main-first + Local Standby / Emergency on-demand** ([09](09-main-first-local-standby.md); hiện thực: [ADR-002](../../standby/docs/ADR-002-local-standby.md)). Giữ lại làm tham khảo.
+
 **Ước lượng:** ngày-người (d), cho một kỹ sư đã quen codebase.
 
 **Định nghĩa ưu tiên:**
