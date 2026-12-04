@@ -151,3 +151,19 @@ def test_i5_dev_stack_has_no_auto_login_and_loopback_ports(tmp_path):
         assert not any(e.startswith(('MESFLOW_LOCAL_AUTO_LOGIN=1', 'MESFLOW_INTERNAL_QA_AUTO_LOGIN=1')) for e in envs)
         pubs = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ('-p', '--publish')]
         assert all(p.startswith(('127.0.0.1:', '[::1]:')) for p in pubs), f'non-loopback publish: {pubs}'
+
+
+# --- DEV smoke tool safety (tests/standby_qa/dev_smoke.py) --------------------------------------
+
+@pytest.mark.parametrize('url', ['http://8.8.8.8:8080', 'https://dev.mesflow.net', 'http://example.com',
+                                 'ftp://127.0.0.1', 'http://mesflow.net.127.0.0.1.nip.io'])
+def test_dev_smoke_refuses_non_private_targets(url):
+    from tests.standby_qa import dev_smoke
+    with pytest.raises(SystemExit):
+        dev_smoke._guard(url)
+
+
+@pytest.mark.parametrize('url', ['http://127.0.0.1:18401', 'http://localhost:18400', 'http://10.0.0.5:8080'])
+def test_dev_smoke_accepts_loopback_and_private(url):
+    from tests.standby_qa import dev_smoke
+    assert dev_smoke._guard(url) == url
