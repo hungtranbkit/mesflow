@@ -474,6 +474,16 @@ QA **không** tự chạy lại được (loopback máy Dell, không route riên
   
   Không deploy, không flash, không đụng laptop Kimex.
 
+### 13.4 Baseline sau khi #83 merge (QA task dt_a640f56b5f994ac2)
+
+- **#83 đã merge** vào `main` bằng `ab309f244681fe11b37cd65197b09d955e519c9b` (cha `e25f3cb` + `e43842b`, đúng head đã QA). **Tree của `ab309f2` = tree của `e43842b`** (`git diff` rỗng).
+- **#82 tích hợp `main`:** merge `origin/main` vào nhánh QA, không conflict, không có thay đổi nào ngoài harness. So với `main`, #82 chỉ chứa `tests/` + `docs/business-continuity/qa/` (22 file, chỉ thêm).
+- **So với tree đã pass ở run 47262300012** (`28a9504` = `e43842b` + #82 `32fe721`): khác duy nhất ở file QA docs này (`1f4e631`, §13.3/§13.4). Code và test giống hệt.
+- **CI trên head cuối của #82:** xem comment trên PR #82 (run trên đúng SHA head; điều kiện: standby-node 72 passed không skip, mọi suite regression QA xanh, 0 fail, 0 xfail).
+- **Smoke DEV:** đã đề nghị Dell chạy `tests/standby_qa/dev_smoke.py` tại chỗ (comment #82 7401770445, #83 7401770934). QA review độc lập JSON đã làm sạch khi nhận được. Không tunnel, không publish.
+- **Phát hiện đã đóng** (I4–I9, F1, F2, F5, L06, L07): không mở lại khi không có regression cụ thể.
+- **Production:** vẫn NO-GO cho tới khi có owner go theo SB-P0-10, bench laptop §12, và owner chấp nhận second path tự khai.
+
 ## 14. Còn pending
 - **Bench phần cứng/VM DEV** (§12): chưa chạy, vì lane này không có thiết bị DEV. **Không** có nghiệm thu vật lý; không chạm laptop xưởng hay production.
 - **Merge:** chờ owner/admin. Thứ tự #83 (`e43842b`) → #82 (§13.3). QA không merge.
