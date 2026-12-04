@@ -7,6 +7,17 @@ Rev.2 = staging-first + four-eyes + drain/freeze (ADR-002 rev.2). Figures in the
 - **Main:** the branch image (71.0.0.400 + `0064_local_standby`) on throwaway containers (`packaging/dev-main-stack.sh`), with a per-run signing seed. The flag is ON on one API; the second API on the same DB keeps the production defaults: flag unset, token enforcement, no legacy autobind.
 - **CI** (`compose.test.yml`): the flag is ON only on `mesflow-test-api-standby`. `mesflow-test-api` and `-strict` keep the real default (404).
 
+## 2026-12-04 (e): SB-P0-09 laptop bench: physical BLOCKED, simulated on Dell (`BENCH-SB-P0-09-20261204.md`)
+
+| Check | Where | Result |
+|---|---|---|
+| Real Web Kiosk laptop preflight (read-only: HW/OS/systemd/battery/camera/USB/HID/ports/services) | real laptop, SSH read-only | done: **in production use**, no camera, S-1..S-4 open, so nothing installed |
+| `e2e/bench_sysd.py`: package `b277f71d` under systemd vs DEV Main `sbbench` (final image) | Dell, Ubuntu 24.04 container | **37/37** (SIMULATED) |
+| `e2e/e2e_dev.py` vs `sbbench` | Dell | **49/49** (SIMULATED) |
+| `e2e/ui_kiosk.spec.js` | Dell, Playwright image | **19/19** (SIMULATED HID typing) |
+| Latency, 600 events | Dell container | p50 2.3 / p95 3.1 / p99 4.0 ms (not the laptop CPU) |
+| Camera, USB scanner, AC/battery pull, reboot, `hdparm -W` | real laptop | **BLOCKED** (owner: spare laptop or maintenance window, E-P0-0, root, person on site) |
+
 ## 2026-12-04 (d): DEV final artifact at final main `8fbc63a` (#73/#83/#82 merged)
 
 | Check | Result |

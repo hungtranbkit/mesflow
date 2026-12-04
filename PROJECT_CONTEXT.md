@@ -1,6 +1,20 @@
 # MESFlow project snapshot — 2026-12-04
 
-## Current handoff — Local Standby (ADR-002 rev.2 + F5), #73/#83/#82 MERGED; final main `8fbc63a`; release 71.0.0.401; DEV final artifact recorded; NOT deployed to production
+## Current handoff — Local Standby (ADR-002 rev.2 + F5), #73/#83/#82 MERGED; final main `8fbc63a`; release 71.0.0.401; DEV final artifact recorded; laptop bench SB-P0-09 physical BLOCKED (simulated PASS); NOT deployed to production
+- **SB-P0-09 laptop bench, 2026-12-04 (task dt_3af1493e5de34613), branch `agent/claude/standby-laptop-bench-20261204` (stacked on #84):** report `standby/docs/BENCH-SB-P0-09-20261204.md`.
+  - **Real laptop: read-only preflight only, nothing installed.** Reached over the existing tailnet SSH key; no password and no sudo used. Host details went to the owner, not into Git.
+    - It is **serving production**: Firefox kiosk on the prod URL, ESP attached, another lane's shadow/prod-candidate stack with a failover-watch timer, and a `pg_restore` running.
+    - No camera; the scanner is not identified.
+    - QA §7 S-1..S-4 are open (E-P0-0 not met): 253 dump/SQL files, no LUKS, autologin user in sudo/lxd.
+    - Physical items (camera, USB scanner, AC/battery pull, real reboot, `hdparm -W`) are **BLOCKED**. They need a spare laptop or an owner maintenance window, E-P0-0 remediation, an approved root session, and a person on site; the steps are listed in §4 of the report.
+  - **SIMULATED on Dell (final package `b277f71d`, final image, throwaway DEV Main `sbbench`):**
+    - new `standby/e2e/bench_sysd.py` (real systemd in an Ubuntu 24.04 container): **37/37**;
+    - `e2e_dev.py` **49/49**; `ui_kiosk.spec.js` **19/19**; node tests 72/72;
+    - write latency p50 2.3 / p95 3.1 / p99 4.0 ms; RSS 46 MB;
+    - real ENOSPC on a 16 MB tmpfs → 507 `JOURNAL_READ_ONLY`, no ACK lost;
+    - kill -9 mid-burst → 2,400 ACKed, none lost.
+  - **New:** `install-dev.sh --uninstall [--purge-data]`. The default keeps journal/backups/config; purge refuses while any event is not APPLIED/DISCARDED/RECORDED. Runbook RB-8 updated.
+  - **Observation:** if `ExecStartPre=verify` fails, the unit retries every 3 s forever (no StartLimit). Left as is; owner decision.
 - **DEV final artifact, 2026-12-04 (task dt_96ded435d52047cd), main `8fbc63a64ad9bada14f91aa18eb6f4ba6439055a` (#82 merge):**
   - **Runtime identical, retained (no swap, no downtime):** `120a8a3..8fbc63a` changes only `tests/` and `*.md`; git tree hashes of every runtime-image input (`app`, `VERSION.txt`, `requirements.txt`, `Dockerfile`, `scripts/docker-entrypoint.sh`, `scripts/cleanup-logs.sh`) and of `standby/{mesflow_standby,web,packaging}` are equal.
   - **Final image built from a `git archive` of `8fbc63a`:** `mesflow-app:71.0.0.401-dev-8fbc63a`, id `sha256:de539cbaa66a60f4992c6a2fff441694a4795a55acb05a663237561351047c40`, revision label `8fbc63a…`, version label `71.0.0.401`. All 13 rootfs layer diffIDs equal the running image `sha256:35e51701…` (`-dev-120a8a3`); only the label differs. Local image only, no registry push.

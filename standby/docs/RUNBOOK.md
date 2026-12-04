@@ -113,6 +113,9 @@
   - `sudo ./install-dev.sh --rollback` quay về **đúng release đã ghi lúc cài** (`/opt/mesflow-standby-releases/.rollback-target`), không theo mtime.
   - Ghi nhận này bị xóa sau một lần rollback thành công. Chạy lần hai sẽ **từ chối**, không tự roll-forward. Muốn chọn bản khác thì gọi tường minh `--rollback <tên release>`.
   - Từ chối nếu journal có `schema_version` mới hơn bản đích hỗ trợ. Journal giữ nguyên; có backup trước khi đổi.
+- **Gỡ node (bench xong hoặc bỏ cài):**
+  - `sudo ./install-dev.sh --uninstall`: backup, tắt và gỡ unit, xoá `/opt/mesflow-standby*`. **Giữ** journal `/var/lib/mesflow-standby`, backup và `/etc/mesflow-standby` (journal Emergency chưa gửi là bản duy nhất).
+  - `sudo ./install-dev.sh --uninstall --purge-data`: xoá thêm journal, backup, config và user `mesflow-standby`. **Từ chối** khi còn bất kỳ event nào Main chưa chốt (khác `APPLIED`/`DISCARDED`/`RECORDED`).
 - **Main, cách ưu tiên: không downgrade.**
   - Giữ `71.0.0.401` + schema `0064`, **bỏ `MESFLOW_STANDBY_ENABLED`** (cờ OFF): mọi route standby trả 404 và app chạy như `.400`. 0064 chỉ thêm bảng.
   - Image `.400` **không khởi động được** trên DB ở `0064`: entrypoint chạy `alembic upgrade head` và không tìm thấy revision `0064`. Vì vậy "rollback app, giữ schema" về `.400` là **không tương thích**.
