@@ -134,6 +134,9 @@ def L05_manual_emergency_only(ctx):
     assert s.state() == 'STANDBY', 'emergency enabled automatically on health failures'
     _expect_refused(lambda: s.enable_emergency('op-1', 'operator', CHECKLIST_OK, 'MAIN_DOWN'), 'ROLE_NOT_ALLOWED', 'ACTIVATOR_NOT_AUTHORISED')
     _expect_refused(lambda: s.enable_emergency('sup-a', 'supervisor', dict(CHECKLIST_OK, second_path_confirmed=False),
+                                               'MAIN_DOWN'), 'CHECKLIST_INCOMPLETE', 'MAIN_REACHABLE',
+                    'SECOND_PATH_UNVERIFIED')   # contracts v1.2 (F5): node refuses without a second-path record
+    _expect_refused(lambda: s.enable_emergency('sup-a', 'supervisor', dict(CHECKLIST_OK, main_health_failed_3min=False),
                                                'MAIN_DOWN'), 'CHECKLIST_INCOMPLETE', 'MAIN_REACHABLE')
     assert s.state() == 'STANDBY'
     win = s.enable_emergency('sup-a', 'supervisor', CHECKLIST_OK, 'MAIN_DOWN')
