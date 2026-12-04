@@ -21,15 +21,65 @@ from mesflow.web.trace import bp as production_trace_bp
 from mesflow.web.system_health import bp as system_health_bp
 from mesflow.web.excel_io import bp as excel_io_bp, template_excel_bp
 from mesflow.web.router_export import bp as router_export_bp
+from mesflow.web.report_engine import bp as report_engine_bp
 from mesflow.web.kiosk import bp as kiosk_bp
 from mesflow.web.kiosk_v2 import bp as kiosk_v2_bp
 from mesflow.web.internal_ota import bp as internal_ota_bp
 from mesflow.web.users import bp as users_bp
+from mesflow.web.standby import bp as standby_bp
 from mesflow.web.action_logging import bp as action_logging_bp, begin_request, finish_request, unhandled_error
 from mesflow.web.kiosk_board import bp as kiosk_board_bp
 from mesflow.web.auth import admin_required
 from mesflow.domain.events import event_bus
 from mesflow.domain.event_handlers import register_default_handlers
+
+
+LOGIN_DEVICE_COOKIE='mf_login_device'
+
+
+def _login_device_serializer():
+    from flask import current_app
+    from itsdangerous import URLSafeTimedSerializer
+    return URLSafeTimedSerializer(current_app.secret_key,salt='mesflow-login-device-v1')
+
+
+def _login_device(username:str)->str:
+    """Nonce of a valid, unexpired login-device cookie issued to THIS username,
+    else '' (unknown client). Tampered, foreign-key or other-user cookies are
+    simply unknown clients."""
+    raw=request.cookies.get(LOGIN_DEVICE_COOKIE) or ''
+    if not raw or not username: return ''
+    try:
+        data=_login_device_serializer().loads(raw,max_age=max(1,settings.login_device_cookie_days)*86400)
+    except Exception:
+        return ''
+    if not isinstance(data,dict) or str(data.get('u') or '').lower()!=username.lower(): return ''
+    nonce=str(data.get('n') or '')
+    return nonce if 16<=len(nonce)<=64 else ''
+
+
+def _issue_login_device(resp,username:str,current:str=''):
+    import secrets as _secrets
+    nonce=current or _secrets.token_urlsafe(16)
+    resp.set_cookie(LOGIN_DEVICE_COOKIE,_login_device_serializer().dumps({'u':username.lower(),'n':nonce}),
+                    max_age=max(1,settings.login_device_cookie_days)*86400,secure=settings.cookie_secure,
+                    httponly=True,samesite='Lax',path='/api/auth/login')
+
+
+def safe_next_url(value, default='/app'):
+    """Post-login destination: a same-origin path only. /login?next= used to
+    flow verbatim into location.href, so next=https://evil.example was an open
+    redirect and next=javascript:... ran script in the MESFlow origin right
+    after the user authenticated (2026-12-03 trust-boundary audit)."""
+    from urllib.parse import urlsplit
+    v=str(value or '').strip()
+    if (not v.startswith('/') or v.startswith('//') or '\\' in v
+            or any(ord(c)<32 or ord(c)==127 for c in v)):
+        return default
+    parts=urlsplit(v)
+    if parts.scheme or parts.netloc:
+        return default
+    return v
 
 def _is_direct_local_request():
     """Direct localhost diagnostics only; requests forwarded by nginx are excluded."""
@@ -136,10 +186,12 @@ def create_app():
     app.register_blueprint(excel_io_bp)
     app.register_blueprint(template_excel_bp)
     app.register_blueprint(router_export_bp)
+    app.register_blueprint(report_engine_bp)
     app.register_blueprint(kiosk_bp)
     app.register_blueprint(kiosk_v2_bp)
     app.register_blueprint(internal_ota_bp)
     app.register_blueprint(users_bp)
+    app.register_blueprint(standby_bp)
     app.register_blueprint(action_logging_bp)
     app.register_blueprint(kiosk_board_bp)
     app.before_request(begin_request)
@@ -304,7 +356,7 @@ def create_app():
         return render_template(
             'login.html',
             version=__version__,
-            next_url=request.args.get('next') or '/app',
+            next_url=safe_next_url(request.args.get('next')),
             test_auto_login=(
                 not manual
                 and settings.test_auto_login
@@ -317,7 +369,15 @@ def create_app():
         if session_policy.validate_and_touch() is not None:
             return redirect(url_for('login_page'))
         permissions=RBACRepository().permissions_for_role(session.get('role'))
-        return render_template('app.html', version=__version__, username=session.get('username'), role=session.get('role'), session_user_id=session.get('user_id'), permissions=permissions)
+        permission_set=set(permissions)
+        role=str(session.get('role') or '')
+        report_assistant_available=(
+            role in ('admin','super_admin')
+            or {'dashboard.view','employees.view'} <= permission_set
+            or {'po.view','session.view'} <= permission_set
+            or (role in ('admin','manager','supervisor') and {'exceptions.view','session.view'} <= permission_set)
+        )
+        return render_template('app.html', version=__version__, username=session.get('username'), role=role, session_user_id=session.get('user_id'), permissions=permissions, report_assistant_available=report_assistant_available)
 
     @app.get('/print/setup/<int:operation_id>')
     def setup_print_page(operation_id:int):
@@ -494,16 +554,44 @@ def create_app():
         # technical action_logs trace. Never logs the submitted password.
         b=request.get_json(silent=True) or {}
         username=str(b.get('username','')).strip()
+        # Failed-login throttle (2026-12-03 audit: no limit existed, and the
+        # form pre-fills `admin`). Counted from the LOGIN_FAILED audit rows
+        # this handler writes, BEFORE the password is checked, so a throttled
+        # guess learns nothing. Buckets are per login-device cookie for
+        # browsers that logged in before, plus ONE bucket for unknown clients:
+        # a guesser can only throttle unknown clients for the window, never
+        # lock the real user out of a device they already use.
+        device=_login_device(username)
+        if settings.login_max_failures>0 and username:
+            try:
+                recent=AuditRepository().recent_login_failures(username,settings.login_failure_window_minutes,device)
+            except Exception:
+                recent=0
+            if recent>=settings.login_max_failures:
+                try:
+                    if not AuditRepository().recently_throttled(username,device):
+                        AuditRepository().log(username,'LOGIN_THROTTLED','user','',{'failures':recent,'window_minutes':settings.login_failure_window_minutes,
+                                                                                  'device':device,'trusted_device':bool(device)})
+                except Exception: pass
+                resp=jsonify(ok=False,error='LOGIN_THROTTLED',
+                             message=f'Quá nhiều lần đăng nhập sai. Thử lại sau {settings.login_failure_window_minutes} phút.')
+                resp.headers['Retry-After']=str(settings.login_failure_window_minutes*60)
+                return resp,429
         u=UserRepository().get_by_username(username)
         if not u or not u['active'] or not check_password_hash(u['password_hash'],str(b.get('password',''))):
-            try: AuditRepository().log(username,'LOGIN_FAILED','user','',{'reason':'inactive' if u and not u['active'] else 'invalid_credentials'})
+            try: AuditRepository().log(username,'LOGIN_FAILED','user','',{'reason':'inactive' if u and not u['active'] else 'invalid_credentials','device':device})
             except Exception: pass
             return jsonify(ok=False,error='INVALID_CREDENTIALS'),401
         session_policy.start_session(u['id'],u['username'],u['role'],kiosk_mode=bool(b.get('kiosk_mode')),
                                      epoch=session_policy.epoch_for_user(u))
         try: AuditRepository().log(u['username'],'LOGIN_SUCCESS','user',str(u['id']),{})
         except Exception: pass
-        return jsonify(ok=True,user={'id':u['id'],'username':u['username'],'role':u['role'],'must_change_password':u['must_change_password'],'permissions':RBACRepository().permissions_for_role(u['role'])})
+        resp=jsonify(ok=True,user={'id':u['id'],'username':u['username'],'role':u['role'],'must_change_password':u['must_change_password'],'permissions':RBACRepository().permissions_for_role(u['role'])})
+        # A shared walk-up terminal (kiosk_mode) must not become a "known
+        # device" for whoever logged in there, nor keep a durable cookie.
+        if not b.get('kiosk_mode'):
+            _issue_login_device(resp,u['username'],device)
+        return resp
 
     @app.post('/api/auth/logout')
     def logout():

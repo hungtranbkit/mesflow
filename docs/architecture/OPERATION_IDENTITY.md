@@ -10,7 +10,7 @@ là một lần sản lượng ghi vào nhầm chỗ.
 
 | Khái niệm | Là gì | Đổi được không |
 |---|---|---|
-| **Danh tính bất biến** | `operations.id` | Không bao giờ |
+| **Danh tính bất biến trong một database** | `operations.id` | Không đổi trong vòng đời row |
 | **Khoá nghiệp vụ** | `operations.code` | Có — người dùng đổi được |
 | **Khoá hiển thị** | display key `<part>-<code>` | Theo code/part |
 | **Tem QR** | `operations.qr` | Xem "Đổi mã" bên dưới |
@@ -18,6 +18,14 @@ là một lần sản lượng ghi vào nhầm chỗ.
 Mọi quan hệ nội bộ đi bằng `operations.id`, qua khoá ngoại thật. Không quan hệ
 nào được suy ra từ mã. `docs`-level: `tests/integration/test_operation_identity_audit_2.py`
 lấy danh sách bảng từ `pg_constraint` và chứng minh điều đó cho từng bảng.
+
+`operations.id` dùng primary key và sequence của chính PostgreSQL instance.
+Hai PO clone cùng Template trong cùng database luôn nhận row ID khác nhau; ID
+không phải định danh toàn cầu giữa các database/server độc lập. URL/instance
+đang phục vụ request xác định database cần tra cứu. Không nhập/khôi phục các
+ID bằng cách chép chúng sang instance khác rồi coi đó là cùng một Operation.
+PO instantiation dùng `INSERT ... RETURNING id`; import Excel cũng phải gắn
+payload OPID vào ID mới trả về, không chép OPID nguồn từ workbook clone.
 
 ## Uniqueness ở DB, tính đến hôm nay
 
@@ -52,8 +60,12 @@ quét được ngay giữa ca**. Guard nằm ở `OperationRepository.create/upd
 
 1. `WF|OPID|<id>` — danh tính bất biến, luôn giải ra duy nhất. Tem mới dùng
    dạng này.
-2. `WF|OP|<mã>` — dạng cũ, vẫn phải đọc được. Khớp `qr` HOẶC `code`.
-3. Có thể thu hẹp bằng ngữ cảnh Part/PO khi nơi gọi biết. Ngữ cảnh chỉ THU HẸP.
+2. `WF|OP|<mã>` — dạng cũ, vẫn phải đọc được. Khớp chính xác `qr` HOẶC
+   `code`; với payload ASCII bị máy quét làm rơi ký tự UTF-8, chỉ chấp nhận
+   phép chiếu ASCII chính xác của một QR legacy đã lưu và chỉ khi kết quả duy
+   nhất. Mọi va chạm với mã ASCII chính xác cũng bị từ chối.
+3. Có thể thu hẹp bằng ngữ cảnh Part/PO khi nơi gọi biết. Ngữ cảnh chỉ THU HẸP;
+   nếu ID không thuộc scope đã truyền, resolver trả NotFound.
 4. Ra nhiều hơn một → `AmbiguousOperationQR`. **Không bao giờ `LIMIT 1`.**
 
 Thà bắt in lại một tem còn hơn ghi sản lượng vào nhầm công đoạn.
@@ -134,10 +146,10 @@ Từng mục dưới đây phải TRUE **và có test chứng minh** trước kh
 | 4 | Template giải OP nguồn theo (Part, mã), mơ hồ là lỗi | ✅ |
 | 5 | Excel định danh được bằng id thật | ✅ `operation_row_id` |
 | 6 | Đối soát dò được ca mơ hồ đang tồn tại | ✅ `audit-integrity` |
-| 7 | **Tem mới sinh ra theo id, không theo mã** | ❌ `create()`/`instantiate()` vẫn sinh `WF|OP|<mã>` |
-| 8 | **Firmware v1 khớp được tem `WF|OPID|`** | ❌ nó `strcmp` đúng chuỗi với `qr` trong snapshot |
+| 7 | **Payload của tem mới sinh theo id, không theo mã** | ✅ QR catalogue/print/export dùng `WF|OPID|<id>`; cột `operations.qr` cũ được giữ nguyên để đọc tem đã in |
+| 8 | **Firmware v1 khớp được tem `WF|OPID|`** | ✅ parser/lookup hỗ trợ OPID; offline cache/client behavior vẫn cần regression theo exact firmware profile |
 | 9 | **Firmware gửi `operation_id` trong sự kiện offline** | ❌ server nhận rồi, thiết bị chưa gửi |
-| 10 | **File Excel của khách đã có `operation_row_id`** | ❌ chỉ file xuất từ bản này trở đi mới có |
+| 10 | **File Excel của khách đã có `operation_row_id`** | ✅ export có cột row ID; import clone remap OPID về ID mới |
 | 11 | **Backfill: mọi tem đã in ngoài xưởng đọc được sau khi đổi** | ❌ chưa khảo sát |
 
 Mục 7–9 phải đi **cùng một nhịp**: server sinh tem theo id, snapshot mang tem

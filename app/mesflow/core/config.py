@@ -110,6 +110,39 @@ class Settings:
     # token on bind/connect -- logs a warning on every use, same spirit as
     # allow_legacy_kiosk_autobind above.
     allow_legacy_unauthenticated_rebind: bool = _bool("MESFLOW_ALLOW_LEGACY_UNAUTHENTICATED_REBIND", "0")
+    # Failed-login throttle per username (0 disables). Counted from the
+    # LOGIN_FAILED audit rows; a throttled attempt answers 429 without
+    # checking the password.
+    login_max_failures: int = int(os.environ.get("MESFLOW_LOGIN_MAX_FAILURES", "10"))
+    login_failure_window_minutes: int = int(os.environ.get("MESFLOW_LOGIN_FAILURE_WINDOW_MINUTES", "15"))
+    # Signed "login device" cookie issued after a successful login. Failures
+    # are counted per device cookie for known devices and in ONE separate
+    # bucket for unknown clients, so a guesser locks out only unknown
+    # clients, never a browser that has logged in before (OWASP device
+    # cookies). Days the cookie stays valid.
+    login_device_cookie_days: int = int(os.environ.get("MESFLOW_LOGIN_DEVICE_COOKIE_DAYS", "180"))
+
+    # 2026-12-03 trust-boundary audit: the legacy ESP data/mutation routes
+    # (/api/kiosk/offline-snapshot, /api/station/events/sync,
+    # /api/kiosk/offline-sync, /api/kiosk/reconcile, /api/session/group/
+    # start|finish) identified the device by its public device_uuid alone.
+    # Anyone who knew a uuid (shown on the maintenance page, sent in every
+    # request, and identical on DEV and PRODUCTION for the same board) could
+    # read the active roster WITH badge QR values and post START/FINISH as
+    # that kiosk. Default OFF: an ACTIVE identity must present ITS OWN
+    # current X-Kiosk-Token there (the ESP firmware already sends it on every
+    # request). "1" is a temporary bridge for tokenless hardware only and
+    # logs a warning on every use.
+    allow_legacy_tokenless_kiosk: bool = _bool("MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK", "0")
+    # "enforce" (default) refuses a wrong/missing kiosk token on the legacy
+    # data/mutation routes; "observe" lets it through and only records it in
+    # kiosk_token_observations. Deploy a fleet in observe first: ESP firmware
+    # DROPS a START/FINISH that gets a 403.
+    kiosk_token_enforcement: str = ("observe" if os.environ.get("MESFLOW_KIOSK_TOKEN_ENFORCEMENT", "enforce").strip().lower()=="observe" else "enforce")
+    # Extra host[:port] values (comma-separated) accepted in the Origin header
+    # of kiosk credential admin routes, for a proxy that rewrites Host. Empty
+    # by default: the Origin host must equal the request Host.
+    trusted_admin_origins: str = os.environ.get("MESFLOW_TRUSTED_ADMIN_ORIGINS", "")
     action_log_enabled: bool = _bool("MESFLOW_ACTION_LOG_ENABLED", "1")
     action_log_get_requests: bool = _bool("MESFLOW_ACTION_LOG_GET_REQUESTS", "0")
     action_log_slow_ms: int = int(os.environ.get("MESFLOW_ACTION_LOG_SLOW_MS", "1500"))

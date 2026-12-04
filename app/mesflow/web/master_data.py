@@ -17,7 +17,7 @@ from mesflow.domain.policy import (LABELLED_TYPES,SETUP_TYPE,production_only_sql
                                    type_in_sql,type_is_sql,type_value_sql)
 from mesflow.core.upload_policy import validate_drawing_upload
 from mesflow.web.errors import api_error_response
-from mesflow.domain.qr_identity import printable_qr_payload_sql
+from mesflow.domain.qr_identity import employee_badge_payload_sql, printable_qr_payload_sql
 from mesflow.domain.trace import record_event
 
 # Loại Operation ĐƯỢC in tem QR, lấy từ mesflow.domain.policy. Trước đây
@@ -745,8 +745,8 @@ def qr_labels():
             # Keep the QR catalogue compatible with databases created by older
             # MESFlow releases. Only core employee columns are required here;
             # optional profile fields must never make the whole QR screen fail.
-            sql="""SELECT e.id,'EMPLOYEE' AS qr_type,e.employee_no AS code,e.name,
-                CASE WHEN COALESCE(e.qr,'')='' THEN 'WF|EMP|'||e.employee_no ELSE e.qr END AS qr_payload,
+            sql=f"""SELECT e.id,'EMPLOYEE' AS qr_type,e.employee_no AS code,e.name,
+                {employee_badge_payload_sql('e')} AS qr_payload,
                 ''::text AS group_name,''::text AS detail,
                 COALESCE(e.active,true) AS active,NULL::bigint AS production_order_id,NULL::text AS po_code
                 FROM employees e
@@ -766,14 +766,10 @@ def qr_labels():
             # true) như EMPLOYEE/PART -- muốn xem toàn bộ (kể cả đã đóng) thì gọi
             # với active_only=0.
             runnable_status_ph=','.join(['%s']*len(RUNNABLE_STATUSES))
-            # The printed code is the DISPLAY KEY, never the bare one: an
-            # Operation code is only unique within its Part, so two labels
-            # could otherwise carry the same text and nobody could tell the
-            # machines apart. The payload rule lives in ONE place
-            # (domain/qr_identity.printable_qr_payload_sql) so that what we
-            # print and what the scanner accepts can never drift apart again --
-            # they did drift: the safety net here tested d.code=o.code, which
-            # operations_code_key makes impossible, so it never once fired.
+            # The printed code is the DISPLAY KEY, never the bare one. The QR
+            # payload is always the immutable operation id (see
+            # domain/qr_identity.printable_qr_payload_sql); legacy database QR
+            # values remain untouched and the resolver continues to accept them.
             # The catalogue is read by people looking for a job by its Vietnamese
             # name, so the screen groups by PO -> Part and sorts by routing
             # order. That needs the Part and the sequence as real fields, not

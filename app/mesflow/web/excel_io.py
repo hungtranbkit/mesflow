@@ -448,7 +448,18 @@ def import_operations():
                 # của dòng khác -- và đó chính là ca làm tem cũ hoá mơ hồ.
                 _assert_excel_qr_unambiguous(conn, row['code'], row['qr'],
                                              operation_id=existing['id'] if existing else None)
+                imported_qr = _text(row['qr'])
+                imported_opid = None
+                if imported_qr.upper().startswith('WF|OPID|'):
+                    suffix = imported_qr[len('WF|OPID|'):].strip()
+                    if not suffix.isdigit():
+                        raise ValueError(f"Tem OPID không hợp lệ cho Operation {row['code']}.")
+                    imported_opid = int(suffix)
                 if existing:
+                    if imported_opid is not None and imported_opid != int(existing['id']):
+                        raise ConflictError(
+                            f"Tem OPID của Operation {row['code']} trỏ tới dòng {imported_opid}, "
+                            f"nhưng dòng đang nhập có danh tính {existing['id']}. Xuất lại file mới.")
                     guard=conn.execute('''SELECT o.production_order_id,o.part_id,o.done_qty,
                         COALESCE((SELECT SUM(c.good_qty_consumed+c.defect_qty_consumed) FROM operation_input_consumptions c WHERE c.source_operation_id=o.id),0) allocated,
                         EXISTS(SELECT 1 FROM operation_input_consumptions c WHERE c.target_operation_id=o.id) has_consumption
@@ -462,11 +473,19 @@ def import_operations():
                     ''', (po['id'], part['id'], row['name'],row['part_order'], row['qr'], existing['id']))
                     updated += 1
                 else:
-                    conn.execute('''
+                    # A workbook may have been cloned from a template/other PO.
+                    # Never copy its immutable OPID into the new row. Insert with
+                    # this row's unique legacy payload, then bind OPID to the
+                    # freshly generated operations.id in the same transaction.
+                    insert_qr = f"WF|OP|{row['code']}" if imported_opid is not None else row['qr']
+                    created = conn.execute('''
                         INSERT INTO operations(production_order_id,part_id,code,name,done_qty,
                             defect_qty,status,sort_order,qr)
-                        VALUES(%s,%s,%s,%s,0,0,'PLANNED',%s,%s)
-                    ''', (po['id'], part['id'], row['code'], row['name'],row['part_order'], row['qr']))
+                        VALUES(%s,%s,%s,%s,0,0,'PLANNED',%s,%s) RETURNING id
+                    ''', (po['id'], part['id'], row['code'], row['name'],row['part_order'], insert_qr)).fetchone()
+                    if imported_opid is not None:
+                        conn.execute('UPDATE operations SET qr=%s WHERE id=%s',
+                                     (f'WF|OPID|{created["id"]}', created['id']))
                     inserted += 1
             total = conn.execute('SELECT COUNT(*) AS count FROM operations').fetchone()['count']
         return jsonify(ok=True, message='Đã nhập file Excel thành công.', source_type=source_type,

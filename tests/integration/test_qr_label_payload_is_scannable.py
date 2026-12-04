@@ -128,13 +128,8 @@ def test_a_label_is_never_printed_with_a_payload_the_scanner_would_refuse(api, d
     assert resolve_operation_id(payload) == first_id
 
 
-def test_an_untouched_operation_keeps_the_label_already_printed_in_the_workshop(api, db, po_with_part):
-    """Không được đổi payload của Operation bình thường.
-
-    Đây là vế giữ an toàn của bản vá: hàng nghìn tem `WF|OP|<mã>` đang dán
-    ngoài xưởng, và in lại một tem như thế phải ra đúng chuỗi cũ, nếu không
-    cùng một Operation lại có hai tem khác nhau mà không vì lý do gì.
-    """
+def test_reprint_uses_ascii_operation_id_without_rewriting_legacy_qr(api, db, po_with_part):
+    """Tem mới dùng ID ASCII; giá trị legacy đã in trong DB vẫn nguyên vẹn."""
     sfx = po_with_part['suffix']
     code = f'OK-{sfx}'
     with db.cursor() as cur:
@@ -144,7 +139,105 @@ def test_an_untouched_operation_keeps_the_label_already_printed_in_the_workshop(
         op_id = cur.fetchone()['id']
 
     row = _labels(api, po_with_part['po_id'])[op_id]
-    assert row['qr_payload'] == f'WF|OP|{code}', row['qr_payload']
+    assert row['qr_payload'] == f'WF|OPID|{op_id}', row['qr_payload']
+    stored = db.execute('SELECT qr FROM operations WHERE id=%s', (op_id,)).fetchone()
+    assert stored['qr'] == f'WF|OP|{code}'
+    from mesflow.domain.qr_identity import resolve_operation_id
+    assert resolve_operation_id(row['qr_payload']) == op_id
+
+
+def test_existing_unicode_po6391_operation_rows_print_short_ascii_ids(api, db, po_with_part):
+    """A Vietnamese legacy QR stays stored, while the newly rendered QR is ASCII."""
+    rows = []
+    with db.cursor() as cur:
+        for code, name, qr in (
+            (f'KM-967-232006L-01-OP01-{po_with_part["suffix"]}', 'CẮT LASER',
+             'WF|OP|6391 - NEWARK ARM CHAIR ( GHẾ CÓ TAY )-KM-967-232006L-01-OP01'),
+            (f'KM-967-232006L-01-OP02-{po_with_part["suffix"]}', 'LÀM NGUỘI',
+             'WF|OP|6391 - NEWARK ARM CHAIR ( GHẾ CÓ TAY )-KM-967-232006L-01-OP02'),
+        ):
+            cur.execute("""INSERT INTO operations(production_order_id,part_id,code,name,status,qr,sort_order)
+                VALUES(%s,%s,%s,%s,'IN_PROGRESS',%s,0) RETURNING id""",
+                (po_with_part['po_id'], po_with_part['part_id'], code, name, qr))
+            rows.append((int(cur.fetchone()['id']), qr))
+
+    labels = _labels(api, po_with_part['po_id'])
+    for op_id, legacy_qr in rows:
+        payload = labels[op_id]['qr_payload']
+        assert payload == f'WF|OPID|{op_id}'
+        assert all(ord(char) < 128 for char in payload)
+        stored = db.execute('SELECT qr FROM operations WHERE id=%s', (op_id,)).fetchone()
+        assert stored['qr'] == legacy_qr
+        resolved = api.get(f'{BASE_URL}/api/lookup', params={'qr': payload}, timeout=15)
+        assert resolved.status_code == 200, resolved.text[:250]
+        body = resolved.json()
+        item = body.get('item') or body.get('operation') or {}
+        assert int(item.get('id') or 0) == op_id
+        legacy = api.get(f'{BASE_URL}/api/lookup', params={'qr': legacy_qr}, timeout=15)
+        # Exact original QR remains accepted when the scanner can read it.
+        assert legacy.status_code == 200, legacy.text[:250]
+        legacy_item = legacy.json().get('item') or legacy.json().get('operation') or {}
+        assert int(legacy_item.get('id') or 0) == op_id
+
+        # The trace-proven GM65 damaged form removes the two Vietnamese
+        # characters; the server resolves only its exact stored-QR projection.
+        damaged = legacy_qr.translate(str.maketrans('', '', 'ẾÓ'))
+        assert len(legacy_qr.encode('utf-8')) == 70
+        assert len(damaged.encode('ascii')) == 65
+        assert damaged == (
+            'WF|OP|6391 - NEWARK ARM CHAIR ( GH C TAY )-KM-967-232006L-01-'
+            + ('OP01' if legacy_qr.endswith('OP01') else 'OP02'))
+        recovered = api.get(f'{BASE_URL}/api/lookup', params={'qr': damaged}, timeout=15)
+        assert recovered.status_code == 200, recovered.text[:250]
+        recovered_item = recovered.json().get('item') or recovered.json().get('operation') or {}
+        assert int(recovered_item.get('id') or 0) == op_id
+
+        scanned = api.post(f'{BASE_URL}/api/kiosk-web/scan', json={'qr': damaged}, timeout=15)
+        assert scanned.status_code == 200, scanned.text[:250]
+        assert int(scanned.json()['operation']['id']) == op_id
+
+    with db.cursor() as cur:
+        cur.execute('SELECT COUNT(*) n FROM work_sessions WHERE operation_id=ANY(%s)',
+                    ([op_id for op_id, _ in rows],))
+        assert int(cur.fetchone()['n']) == 0
+
+
+def test_unicode_qr_alias_collision_and_ascii_exact_collision_are_rejected(db, po_with_part):
+    from mesflow.domain.qr_identity import resolve_operation_id, AmbiguousOperationQR
+
+    alias = f'WF|OP|LIAS-COLLISION-{po_with_part["suffix"]}-OP01'
+    damaged_qr = f'WF|OP|ÁLIAS-COLLISION-{po_with_part["suffix"]}-OP01'
+    codes = [f'ALIAS-A-{po_with_part["suffix"]}', f'ALIAS-B-{po_with_part["suffix"]}']
+    with db.cursor() as cur:
+        for code, qr in ((codes[0], alias), (codes[1], damaged_qr)):
+            cur.execute("""INSERT INTO operations(production_order_id,part_id,code,name,status,qr,sort_order)
+                VALUES(%s,%s,%s,'Collision','IN_PROGRESS',%s,0)""",
+                (po_with_part['po_id'], po_with_part['part_id'], code, qr))
+
+    with pytest.raises(AmbiguousOperationQR):
+        resolve_operation_id(alias)
+
+
+def test_two_unicode_qrs_with_same_ascii_projection_are_rejected(db, po_with_part):
+    from mesflow.domain.qr_identity import resolve_operation_id, AmbiguousOperationQR
+
+    suffix = po_with_part['suffix']
+    damaged = f'WF|OP|ALIAS-{suffix}-GH C TAY-OP01'
+    with db.cursor() as cur:
+        for code, qr in (
+            (f'ALIAS-X-{suffix}', f'WF|OP|ALIAS-{suffix}-GHẾ CÓ TAY-OP01'),
+            (f'ALIAS-Y-{suffix}', f'WF|OP|ALIAS-{suffix}-GHẺ CÓ TAY-OP01'),
+        ):
+            cur.execute("""INSERT INTO operations(production_order_id,part_id,code,name,status,qr,sort_order)
+                VALUES(%s,%s,%s,'Collision','IN_PROGRESS',%s,0)""",
+                (po_with_part['po_id'], po_with_part['part_id'], code, qr))
+
+    with pytest.raises(AmbiguousOperationQR):
+        resolve_operation_id(damaged)
+        legacy = api.get(f'{BASE_URL}/api/lookup', params={'qr': legacy_qr}, timeout=15)
+        assert legacy.status_code == 200, legacy.text[:250]
+        legacy_item = legacy.json().get('item') or legacy.json().get('operation') or {}
+        assert int(legacy_item.get('id') or 0) == op_id
 
 
 def test_a_setup_label_keeps_its_id_payload(api, db, po_with_part):

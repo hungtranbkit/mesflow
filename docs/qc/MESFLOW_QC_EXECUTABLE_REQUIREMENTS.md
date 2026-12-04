@@ -518,12 +518,12 @@ this was verified against).
      NOT rewritten, so it still reads `WF|OP|X`;
   3. create a second Operation now taking code `X`.
 - **Action**: `GET /api/qr-labels?type=OPERATION&production_order_id=<po>&active_only=0`
-- **Expected Result**: for the renamed Operation, `qr_payload` is
-  `WF|OPID|<id>` — never `WF|OP|X`, because `X` is both a code it no longer has
-  and a string that now resolves to two rows (the scan resolver refuses it, so
-  printing it hands the shop floor a dead label). For an Operation nobody
-  touched, `qr_payload` is unchanged (`WF|OP|<code>`), so reprinting matches the
-  labels already stuck on the machines. A SETUP row keeps its `WF|OPID|<id>`.
+- **Expected Result**: every new Operation label, including reprints and rows
+  whose stored `operations.qr` is legacy Vietnamese text, uses the short ASCII
+  payload `WF|OPID|<id>`. This identifies the immutable row and avoids product
+  names/codes in scanner data. `operations.qr` is not rewritten; old printed
+  `WF|OP|<code>` labels remain accepted by the legacy resolver. A SETUP row
+  also uses `WF|OPID|<id>`.
   The human-readable `code` column is always the display key `<part>-<code>`
   and must name the SAME Operation the payload resolves to.
 - **Executor**: ui

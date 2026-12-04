@@ -1,5 +1,5 @@
 from __future__ import annotations
-import hashlib,secrets
+import hashlib,hmac,re,secrets
 from datetime import date, datetime, time
 from decimal import Decimal
 from uuid import UUID
@@ -200,6 +200,53 @@ def _validate_and_upsert_input_consumption(cur, *, session_id:int, target_operat
 
 
 class KioskRepository:
+    @staticmethod
+    def validate_device_name(value):
+        if not isinstance(value, str):
+            raise ValueError('Tên kiosk phải là chuỗi.')
+        name=value.strip()
+        if not name:
+            raise ValueError('Tên kiosk không được để trống.')
+        if len(name.encode('utf-8'))>63:
+            raise ValueError('Tên kiosk quá dài, hãy dùng tên ngắn hơn.')
+        if any(ord(char)<32 or ord(char)==127 for char in name):
+            raise ValueError('Tên kiosk không được chứa ký tự điều khiển.')
+        return name
+
+    @staticmethod
+    def _ensure_display_number(cur,row,*,approved=False):
+        """Allocate once in the caller's transaction, never from device input."""
+        if (row.get('display_number') is not None or
+                str(row['device_uuid']).upper().startswith('WEB-') or
+                (not approved and row.get('status')!='ACTIVE')):
+            return row
+        # A separate transaction here could deadlock against the caller's
+        # upsert/update. Lock and re-read with this same cursor instead.
+        cur.execute('SELECT display_number FROM kiosk_identities WHERE id=%s FOR UPDATE',(row['id'],))
+        current=cur.fetchone()
+        if not current: raise NotFoundError('kiosk identity not found')
+        if current['display_number'] is None:
+            cur.execute("""UPDATE kiosk_identities
+                SET display_number=nextval('kiosk_display_number_seq')
+                WHERE id=%s RETURNING display_number""",(row['id'],))
+            current=cur.fetchone()
+        row['display_number']=current['display_number']
+        return row
+
+    def rename(self,identity_id:int,name):
+        name=self.validate_device_name(name)
+        with transaction() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id,device_uuid,device_name FROM kiosk_identities WHERE id=%s FOR UPDATE",(identity_id,))
+                row=cur.fetchone()
+                if not row: raise NotFoundError('kiosk identity not found')
+                previous=row['device_name']
+                if previous==name:
+                    return row,False,previous
+                cur.execute("""UPDATE kiosk_identities SET device_name=%s,updated_at=CURRENT_TIMESTAMP
+                    WHERE id=%s RETURNING id,device_uuid,device_name""",(name,identity_id))
+                return cur.fetchone(),True,previous
+
     def register(self,data:dict[str,Any]):
         device_uuid=str(data.get('device_uuid','')).strip()
         if not device_uuid: raise ValueError('device_uuid required')
@@ -207,21 +254,21 @@ class KioskRepository:
             with conn.cursor() as cur:
                 cur.execute("""INSERT INTO kiosk_identities(device_uuid,device_name,firmware_version,last_ip,last_seen_at)
                 VALUES(%s,%s,%s,%s,CURRENT_TIMESTAMP)
-                ON CONFLICT(device_uuid) DO UPDATE SET device_name=EXCLUDED.device_name,
+                ON CONFLICT(device_uuid) DO UPDATE SET device_name=CASE WHEN btrim(kiosk_identities.device_name)<>'' THEN kiosk_identities.device_name ELSE EXCLUDED.device_name END,
                 firmware_version=EXCLUDED.firmware_version,last_ip=EXCLUDED.last_ip,last_seen_at=CURRENT_TIMESTAMP
                 RETURNING *""",(device_uuid,str(data.get('device_name','')),str(data.get('firmware_version','')),str(data.get('last_ip',''))))
-                return cur.fetchone()
+                return self._ensure_display_number(cur,cur.fetchone())
     def approve(self,identity_id:int,station_id:int):
         token=secrets.token_urlsafe(32); token_hash=hashlib.sha256(token.encode()).hexdigest()
         with transaction() as conn:
             with conn.cursor() as cur:
-                cur.execute("UPDATE kiosk_identities SET station_id=%s,status='ACTIVE',token_hash=%s,updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *",(station_id,token_hash,identity_id))
+                cur.execute("UPDATE kiosk_identities SET station_id=%s,status='ACTIVE',token_hash=%s,credential_revoked_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *",(station_id,token_hash,identity_id))
                 row=cur.fetchone()
                 if not row: raise NotFoundError('kiosk identity not found')
-                return row,token
+                return self._ensure_display_number(cur,row),token
     def verify_token(self,device_uuid:str,token:str):
         row=fetch_one("SELECT * FROM kiosk_identities WHERE device_uuid=%s AND status='ACTIVE'",(device_uuid,))
-        if not row or hashlib.sha256(token.encode()).hexdigest()!=row['token_hash']:
+        if not row or not self.token_matches(row.get('token_hash'),token):
             raise RepositoryError('invalid kiosk token')
         return row
     def verify_token_any(self,token:str):
@@ -233,29 +280,95 @@ class KioskRepository:
         if not row:
             raise RepositoryError('invalid kiosk token')
         return row
-    def heartbeat(self,device_uuid:str,data:dict[str,Any]):
+    # Identity columns an authenticated heartbeat refreshes, and the device
+    # details (migration 0063) it reports. Unauthenticated heartbeats touch
+    # none of them -- see record_unverified_heartbeat().
+    _HB_IDENTITY_FIELDS=('firmware_version','firmware_build','hardware_model','hardware_profile','firmware_artifact_id',
+                         'ota_capable','boot_id','uptime_seconds','boot_reason')
+    _HB_DETAIL_FIELDS=('details_schema_version','wifi_ssid','reported_mac','reported_local_ip','reported_server_origin',
+                       'observed_server_origin','boot_count','reset_reason','abnormal_boot_streak')
+
+    _HB_VOLATILE_FIELDS=frozenset({'uptime_seconds'})
+
+    @staticmethod
+    def token_matches(token_hash:Any,token:Any)->bool:
+        """Constant-time check of a presented kiosk token against the stored
+        sha256. An identity without a stored hash never matches."""
+        token=str(token or '').strip();stored=str(token_hash or '')
+        if not token or not stored: return False
+        return hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(),stored)
+
+    def heartbeat(self,device_uuid:str,data:dict[str,Any],details:dict[str,Any]|None=None):
+        """Record a heartbeat that ALREADY proved the kiosk token (callers:
+        /kiosk/heartbeat, /station/heartbeat and /kiosk/v2/heartbeat after
+        token_matches). `details` is mesflow.domain.kiosk_details output.
+
+        The kiosk_status row is refreshed every time (it is the liveness
+        signal). The identity row is written only when a value changed or the
+        verified timestamp is older than a minute, so a steady kiosk costs one
+        identity write per minute, not one per heartbeat, and no audit row."""
+        from mesflow.domain import kiosk_details as kd
         with transaction() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT boot_id,boot_seen_at,boot_seen_at>CURRENT_TIMESTAMP-INTERVAL '15 minutes' boot_recent FROM kiosk_identities WHERE device_uuid=%s AND status='ACTIVE' FOR UPDATE",(device_uuid,))
-                previous_boot=cur.fetchone() or {};new_boot=str(data.get('boot_id') or '')[:120]
-                boot_loop=bool(new_boot and previous_boot.get('boot_id') and new_boot!=previous_boot.get('boot_id') and previous_boot.get('boot_recent') and int(data.get('uptime_seconds',0) or 0)<300)
-                cur.execute("""UPDATE kiosk_identities SET firmware_version=%s,firmware_build=%s,hardware_model=%s,
-                               ota_capable=%s,boot_id=%s,uptime_seconds=%s,boot_reason=%s,
-                               boot_seen_at=CASE WHEN boot_id<>%s AND %s<>'' THEN CURRENT_TIMESTAMP ELSE boot_seen_at END,
-                               last_seen_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
-                               WHERE device_uuid=%s AND status='ACTIVE' RETURNING station_id""",
-                            (str(data.get('firmware_version') or data.get('app_version') or ''),str(data.get('firmware_build') or ''),
-                             str(data.get('hardware_model') or ''),bool(data.get('ota_capable',False)),new_boot,int(data.get('uptime_seconds',0) or 0),
-                             str(data.get('boot_reason') or '')[:120],new_boot,new_boot,device_uuid))
-                identity=cur.fetchone()
-                if not identity: raise NotFoundError('active kiosk identity not found')
+                cols=','.join(self._HB_IDENTITY_FIELDS+self._HB_DETAIL_FIELDS)
+                cur.execute(f"""SELECT id,device_uuid,status,station_id,display_number,{cols},
+                    boot_seen_at>CURRENT_TIMESTAMP-INTERVAL '15 minutes' boot_recent,
+                    (details_verified_at IS NULL OR details_verified_at<CURRENT_TIMESTAMP-INTERVAL '60 seconds') verified_due
+                    FROM kiosk_identities WHERE device_uuid=%s AND status='ACTIVE' FOR UPDATE""",(device_uuid,))
+                current=cur.fetchone()
+                if not current: raise NotFoundError('active kiosk identity not found')
+                uptime=kd.bounded_int(data.get('uptime_seconds'),0,kd.MAX_UPTIME_SECONDS) or 0
+                new={'firmware_version':str(data.get('firmware_version') or data.get('app_version') or '')[:80],
+                     'firmware_build':str(data.get('firmware_build') or '')[:80],
+                     'hardware_model':str(data.get('hardware_model') or '')[:80],
+                     'hardware_profile':str(data.get('hardware_profile') or '')[:80],
+                     'firmware_artifact_id':str(data.get('firmware_artifact_id') or '')[:64],
+                     'ota_capable':bool(data.get('ota_capable',False)),
+                     'boot_id':str(data.get('boot_id') or '')[:120],
+                     'uptime_seconds':uptime,
+                     'boot_reason':str(data.get('boot_reason') or '')[:120]}
+                if details is not None:
+                    new.update({k:details.get(k) for k in self._HB_DETAIL_FIELDS})
+                new_boot=new['boot_id']
+                boot_loop=bool(new_boot and current.get('boot_id') and new_boot!=current.get('boot_id') and current.get('boot_recent') and uptime<300)
+                identity={k:current[k] for k in ('id','device_uuid','status','station_id','display_number')}
+                # uptime_seconds moves on every heartbeat (firmware sends
+                # millis()/1000), so it never counts as a change by itself; it
+                # is refreshed with the once-a-minute verified write instead.
+                changed=[k for k,v in new.items() if k not in self._HB_VOLATILE_FIELDS and v!=current.get(k)]
+                if changed or current.get('verified_due'):
+                    assignments=','.join(f'{k}=%s' for k in new)
+                    cur.execute(f"""UPDATE kiosk_identities SET {assignments},
+                                   boot_seen_at=CASE WHEN boot_id<>%s AND %s<>'' THEN CURRENT_TIMESTAMP ELSE boot_seen_at END,
+                                   details_verified_at=CURRENT_TIMESTAMP,
+                                   last_seen_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+                                   WHERE id=%s
+                                   RETURNING id,device_uuid,status,station_id,display_number""",
+                                (*new.values(),new_boot,new_boot,current['id']))
+                    identity=cur.fetchone()
+                identity=self._ensure_display_number(cur,identity)
                 cur.execute("""INSERT INTO kiosk_status(device_uuid,station_id,ui_state,health_state,queue_size,wifi_rssi,free_heap,last_error,last_heartbeat_at,updated_at)
                 VALUES(%s,%s,%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                 ON CONFLICT(device_uuid) DO UPDATE SET station_id=EXCLUDED.station_id,ui_state=EXCLUDED.ui_state,
                 health_state=EXCLUDED.health_state,queue_size=EXCLUDED.queue_size,wifi_rssi=EXCLUDED.wifi_rssi,
                 free_heap=EXCLUDED.free_heap,last_error=EXCLUDED.last_error,last_heartbeat_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
-                RETURNING *""",(device_uuid,identity['station_id'],str(data.get('ui_state','UNKNOWN')),str(data.get('health_state','OK')),int(data.get('queue_size',0) or 0),data.get('wifi_rssi'),data.get('free_heap'),'OTA_BOOT_LOOP_SUSPECTED' if boot_loop else str(data.get('last_error',''))))
-                return cur.fetchone()
+                RETURNING *""",(device_uuid,identity['station_id'],str(data.get('ui_state') or 'UNKNOWN')[:40],str(data.get('health_state') or 'OK')[:40],
+                                 kd.bounded_int(data.get('queue_size'),0,1_000_000) or 0,kd.bounded_int(data.get('wifi_rssi'),-127,0),
+                                 kd.bounded_int(data.get('free_heap'),0,2**31-1),'OTA_BOOT_LOOP_SUSPECTED' if boot_loop else str(data.get('last_error') or '')[:500]))
+                status=cur.fetchone()
+                status['display_number']=identity.get('display_number')
+                return status
+
+    def record_unverified_heartbeat(self,device_uuid:str)->None:
+        """A heartbeat for an ACTIVE identity that did not prove its token.
+        Only the "seen unverified" marker moves, at most once a minute; the
+        identity, its network details, kiosk_status and the online state are
+        left exactly as the last authenticated heartbeat set them."""
+        from mesflow.db.connection import execute
+        execute("""UPDATE kiosk_identities SET last_unverified_heartbeat_at=CURRENT_TIMESTAMP
+                   WHERE device_uuid=%s AND status='ACTIVE'
+                   AND (last_unverified_heartbeat_at IS NULL OR last_unverified_heartbeat_at<CURRENT_TIMESTAMP-INTERVAL '60 seconds')""",
+                (device_uuid,))
 
     def heartbeat_web_demo(self,device_uuid:str,data:dict[str,Any]):
         """Heartbeat for the browser demo kiosk.
@@ -278,7 +391,7 @@ class KioskRepository:
                     )
                 cur.execute("""INSERT INTO kiosk_identities(device_uuid,device_name,firmware_version,last_ip,last_seen_at,status,updated_at)
                     VALUES(%s,%s,%s,%s,CURRENT_TIMESTAMP,'ACTIVE',CURRENT_TIMESTAMP)
-                    ON CONFLICT(device_uuid) DO UPDATE SET device_name=EXCLUDED.device_name,
+                    ON CONFLICT(device_uuid) DO UPDATE SET device_name=CASE WHEN btrim(kiosk_identities.device_name)<>'' THEN kiosk_identities.device_name ELSE EXCLUDED.device_name END,
                     firmware_version=EXCLUDED.firmware_version,last_ip=EXCLUDED.last_ip,last_seen_at=CURRENT_TIMESTAMP,
                     status='ACTIVE',updated_at=CURRENT_TIMESTAMP
                     RETURNING station_id""",
@@ -306,8 +419,14 @@ class KioskRepository:
           (SELECT COUNT(*) FROM kiosk_client_events WHERE status='rejected') offline_conflict_count,
           COUNT(*) FILTER (WHERE ki.status='ACTIVE' AND ki.last_generation_id<>'' AND ki.last_generation_id<>(SELECT generation_id FROM server_generation WHERE id=1)) reconciling_count
         FROM kiosk_identities ki LEFT JOIN kiosk_status ks ON ks.device_uuid=ki.device_uuid""") or {}
-        kiosks=fetch_all("""SELECT ki.id,ki.device_uuid,ki.device_name,ki.station_id,ki.status,ki.firmware_version,ki.last_ip,ki.last_seen_at,ki.created_at,
+        kiosks=fetch_all("""SELECT ki.id,ki.device_uuid,ki.device_id,ki.device_name,ki.display_number,ki.station_id,ki.status,ki.firmware_version,ki.last_ip,ki.last_seen_at,ki.created_at,
+          ki.hardware_profile,CASE WHEN ki.status='PENDING' THEN upper(left(ki.enroll_secret_hash,6)) ELSE '' END enrollment_code,ki.enroll_station_code,ki.enroll_approved_until,
+          COALESCE(ki.status='PENDING' AND ki.enroll_approved_until>CURRENT_TIMESTAMP,FALSE) enrollment_window_open,
           ki.last_sequence_received,ki.duplicate_replay_count,ki.last_generation_id,
+          ki.firmware_build,ki.uptime_seconds,ki.boot_reason,ki.details_schema_version,ki.wifi_ssid,ki.reported_mac,ki.reported_local_ip,
+          ki.reported_server_origin,ki.observed_server_origin,ki.boot_count,ki.reset_reason,ki.abnormal_boot_streak,
+          ki.details_verified_at,ki.last_unverified_heartbeat_at,NULLIF(ki.usb_provision_mac,'') usb_provision_mac,
+          CURRENT_TIMESTAMP server_now,
           s.code station_code,s.name station_name,s.workshop,s.production_line,
           ks.ui_state,ks.health_state,ks.queue_size,ks.wifi_rssi,ks.free_heap,ks.last_error,ks.last_heartbeat_at,
           CASE WHEN ks.last_heartbeat_at>=CURRENT_TIMESTAMP-INTERVAL '2 minutes' THEN TRUE ELSE FALSE END online,
@@ -320,7 +439,268 @@ class KioskRepository:
           (SELECT MAX(ce.processed_at) FROM kiosk_client_events ce WHERE ce.kiosk_id=ki.device_uuid) last_offline_sync_at
         FROM kiosk_identities ki LEFT JOIN stations s ON s.id=ki.station_id LEFT JOIN kiosk_status ks ON ks.device_uuid=ki.device_uuid
         ORDER BY online DESC,open_error_count DESC,ki.status,ki.device_name,ki.device_uuid""",(generation.get('generation_id',''),))
-        return {'summary':dict(summary),'kiosks':[dict(x) for x in kiosks],'generation':dict(generation)}
+        from mesflow.domain import kiosk_details as kd
+        rows=[]
+        for x in kiosks:
+            row=dict(x)
+            # Labels, not facts: the device's claim and what this server saw
+            # are classified separately and never merged into one value.
+            row['reported_server_env']=kd.classify_origin(row.get('reported_server_origin'))
+            row['observed_server_env']=kd.classify_origin(row.get('observed_server_origin'))
+            rows.append(row)
+        return {'summary':dict(summary),'kiosks':rows,'generation':dict(generation)}
+
+    # ---- Admin-approved hardware enrollment (migration 0056) -------------
+    # One device at a time: the device proves possession of its own 256-bit
+    # device_secret, an admin approves THAT identity for a short window on
+    # /kiosk-management, and the device claims its token exactly once.
+    ENROLL_PENDING_CAP=200
+    USB_PROVISION_CHALLENGE_TTL_SECONDS=120
+
+    def usb_provision_status(self,device_uuid:str)->dict[str,Any]:
+        """Return the minimum non-secret state needed by the trusted USB host."""
+        from mesflow.db.connection import fetch_one
+        device_uuid=str(device_uuid or '').strip()
+        row=fetch_one("""SELECT ki.id,ki.device_uuid,ki.status,ki.device_id,ki.token_hash,
+            ki.station_id,ki.enroll_secret_hash,ki.enroll_station_code,ki.enroll_approved_until,
+            ki.usb_provision_mac,ki.usb_provision_station_id,
+            (ki.enroll_approved_until>CURRENT_TIMESTAMP) enrollment_window_open,
+            s.code active_station_code,es.code approved_station_code
+            FROM kiosk_identities ki LEFT JOIN stations s ON s.id=ki.station_id
+            LEFT JOIN stations es ON es.id=ki.usb_provision_station_id WHERE ki.device_uuid=%s""",(device_uuid,))
+        if not row:
+            return {'status':'NOT_FOUND','provisionable':False,'enrollment_window_open':False}
+        status=str(row.get('status') or '').upper()
+        fresh=(status=='PENDING' and not row.get('token_hash') and not row.get('station_id') and
+               bool(re.fullmatch(r'[0-9a-fA-F]{64}',str(row.get('enroll_secret_hash') or '')))
+               and bool(str(row.get('enroll_station_code') or '').strip()))
+        return {'status':status,'provisionable':fresh,'identity_id':int(row['id']),'device_uuid':str(row['device_uuid']),
+                'device_id':str(row.get('device_id') or ''),'mac_address':str(row.get('usb_provision_mac') or ''),
+                'station_code':str(row.get('active_station_code') or row.get('approved_station_code') or row.get('enroll_station_code') or ''),
+                'enrollment_window_open':bool(row.get('enrollment_window_open'))}
+
+    @staticmethod
+    def usb_provision_message(device_uuid:str,challenge:str,mac_address:str,device_id:str,
+                              station_code:str,firmware_version:str)->bytes:
+        return ("MESFLOW-KIOSK-USB-ENROLLMENT-V1\n"
+                f"{device_uuid}\n{challenge}\n{mac_address}\n{device_id}\n"
+                f"{station_code}\n{firmware_version}").encode("utf-8")
+
+    def issue_usb_provision_challenge(self,identity_id:int,actor:str)->dict[str,Any]:
+        """Issue a short-lived nonce only for one secret-backed PENDING kiosk."""
+        challenge=secrets.token_hex(32)
+        with transaction() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM kiosk_identities WHERE id=%s FOR UPDATE",(int(identity_id),))
+                row=cur.fetchone()
+                if not row: raise NotFoundError('kiosk identity not found')
+                if str(row.get('status') or '').upper()!='PENDING':
+                    raise ConflictError('USB provisioning chỉ áp dụng cho kiosk PENDING; thiết bị hiện tại không bị thay đổi.')
+                if row.get('token_hash') or row.get('station_id'):
+                    raise ConflictError('USB provisioning chỉ áp dụng cho identity chưa từng bind; không tái kích hoạt kiosk cũ.')
+                secret_hash=str(row.get('enroll_secret_hash') or '')
+                if not re.fullmatch(r'[0-9a-fA-F]{64}',secret_hash):
+                    raise ConflictError('Kiosk chưa có khóa enrollment hợp lệ.')
+                if row.get('enroll_approved_until'):
+                    cur.execute("SELECT enroll_approved_until>CURRENT_TIMESTAMP live FROM kiosk_identities WHERE id=%s",(int(identity_id),))
+                    if bool((cur.fetchone() or {}).get('live')):
+                        raise ConflictError('Kiosk đã có cửa sổ claim đang mở; không tạo cửa sổ thứ hai.')
+                station_code=str(row.get('enroll_station_code') or '').strip()
+                if not station_code:
+                    raise ConflictError('Kiosk chưa khai báo station; giữ nguyên trạng thái PENDING.')
+                cur.execute("SELECT id,code FROM stations WHERE upper(code)=upper(%s) LIMIT 1",(station_code,))
+                station=cur.fetchone()
+                if not station:
+                    raise ConflictError('Station kiosk yêu cầu không tồn tại; giữ nguyên cấu hình station.')
+                cur.execute("""UPDATE kiosk_identities SET usb_provision_challenge_hash=%s,
+                    usb_provision_challenge_until=CURRENT_TIMESTAMP+(%s * INTERVAL '1 second'),
+                    usb_provision_station_id=%s,usb_provision_challenge_by=%s,
+                    usb_provision_challenge_used=FALSE,updated_at=CURRENT_TIMESTAMP WHERE id=%s""",
+                    (hashlib.sha256(challenge.encode()).hexdigest(),self.USB_PROVISION_CHALLENGE_TTL_SECONDS,
+                     int(station['id']),str(actor or '')[:80],int(identity_id)))
+                record_audit(cur,action='KIOSK_USB_PROVISION_CHALLENGE',entity_type='kiosk_identity',
+                    entity_id=str(identity_id),actor_username=str(actor or '')[:80],
+                    metadata={'device_uuid':str(row['device_uuid']),'station_code':str(station['code']),
+                              'expires_in_seconds':self.USB_PROVISION_CHALLENGE_TTL_SECONDS},source='kiosk-usb-provisioner')
+                return {'challenge':challenge,'expires_in_seconds':self.USB_PROVISION_CHALLENGE_TTL_SECONDS,
+                        'device_uuid':str(row['device_uuid']),'station_code':str(station['code'])}
+
+    def complete_usb_provision(self,identity_id:int,attestation:dict[str,Any],actor:str,
+                               approval_ttl_minutes:int=15)->dict[str,Any]:
+        """Verify the connected ESP's one-time HMAC proof, then open its claim window.
+
+        The device secret is never returned. A successfully provisioned ESP
+        remains PENDING until its normal HTTPS /kiosk/connect retry claims the
+        token. Existing ACTIVE/DISABLED identities cannot be reactivated here.
+        """
+        from mesflow.domain.errors import PermissionDeniedError,ValidationError
+        device_uuid=str(attestation.get('device_uuid') or '').strip()
+        challenge=str(attestation.get('challenge') or '').strip().lower()
+        proof=str(attestation.get('proof') or '').strip().lower()
+        mac=str(attestation.get('mac_address') or '').strip().upper().replace('-',':')
+        device_id=str(attestation.get('device_id') or '').strip()
+        station_code=str(attestation.get('station_code') or '').strip()
+        firmware_version=str(attestation.get('firmware_version') or '').strip()
+        if (not device_uuid or len(device_uuid)>80 or not re.fullmatch(r'[0-9a-f]{64}',challenge)
+                or not re.fullmatch(r'[0-9a-f]{64}',proof)
+                or not re.fullmatch(r'(?:[0-9A-F]{2}:){5}[0-9A-F]{2}',mac)
+                or not firmware_version or len(firmware_version)>40):
+            raise ValidationError('USB enrollment proof is incomplete or malformed.')
+        expected_device_id='ESP32-KIOSK-'+mac.replace(':','')[-4:]
+        if device_id!=expected_device_id:
+            raise PermissionDeniedError('USB kiosk identity does not match the unique device ID derived from its MAC.')
+        challenge_hash=hashlib.sha256(challenge.encode()).hexdigest()
+        with transaction() as conn:
+            with conn.cursor() as cur:
+                # Serialize simultaneous claims for the same ID even when no
+                # row currently carries it; row locks alone cannot lock absence.
+                for lock_key in sorted((device_id,mac)):
+                    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",(lock_key,))
+                cur.execute("SELECT * FROM kiosk_identities WHERE id=%s FOR UPDATE",(int(identity_id),))
+                row=cur.fetchone()
+                if not row: raise NotFoundError('kiosk identity not found')
+                if str(row.get('device_uuid') or '')!=device_uuid:
+                    raise PermissionDeniedError('USB device UUID does not match this pending kiosk.')
+                if str(row.get('status') or '').upper()!='PENDING':
+                    raise ConflictError('USB provisioning cannot activate or re-enroll a non-PENDING kiosk.')
+                if row.get('token_hash') or row.get('station_id'):
+                    raise ConflictError('USB provisioning cannot reactivate an identity with a prior token or station binding.')
+                existing_device_id=str(row.get('device_id') or '').strip()
+                if existing_device_id not in ('', 'ESP32-KIOSK-001', device_id):
+                    raise ConflictError('USB provisioning cannot replace an existing device ID on a pending kiosk.')
+                existing_mac=str(row.get('usb_provision_mac') or '').strip().upper().replace('-', ':')
+                if existing_mac and existing_mac!=mac:
+                    raise ConflictError('USB provisioning cannot replace a MAC already recorded on this kiosk.')
+                secret_hash=str(row.get('enroll_secret_hash') or '')
+                if not re.fullmatch(r'[0-9a-fA-F]{64}',secret_hash):
+                    raise ConflictError('Kiosk has no valid enrollment secret proof.')
+                if station_code.strip().upper()!=str(row.get('enroll_station_code') or '').strip().upper():
+                    raise PermissionDeniedError('USB kiosk station does not match its original enrollment request.')
+                if str(row.get('usb_provision_challenge_hash') or '')!=challenge_hash:
+                    raise PermissionDeniedError('USB enrollment challenge is invalid or has already been replaced.')
+                expected=hmac.new(bytes.fromhex(secret_hash),
+                    self.usb_provision_message(device_uuid,challenge,mac,device_id,station_code,firmware_version),
+                    hashlib.sha256).hexdigest()
+                if not hmac.compare_digest(expected,proof):
+                    raise PermissionDeniedError('USB device-secret proof did not match this pending kiosk.')
+                cur.execute("SELECT id FROM kiosk_identities WHERE device_id=%s AND id<>%s LIMIT 1 FOR UPDATE",
+                            (device_id,int(identity_id)))
+                if cur.fetchone(): raise ConflictError('Unique kiosk device ID is already assigned to another pending or active device.')
+                cur.execute("SELECT id FROM kiosk_identities WHERE usb_provision_mac=%s AND id<>%s LIMIT 1 FOR UPDATE",
+                            (mac,int(identity_id)))
+                if cur.fetchone(): raise ConflictError('USB MAC address is already assigned to another kiosk identity.')
+                if bool(row.get('usb_provision_challenge_used')):
+                    cur.execute("SELECT enroll_approved_until>CURRENT_TIMESTAMP live FROM kiosk_identities WHERE id=%s",(int(identity_id),))
+                    if bool((cur.fetchone() or {}).get('live')) and int(row.get('usb_provision_station_id') or 0)>0:
+                        return {'approved':True,'idempotent':True,'device_uuid':device_uuid,
+                                'device_id':device_id,'station_id':int(row['usb_provision_station_id']),
+                                'approved_until':row.get('enroll_approved_until')}
+                    raise ConflictError('USB proof was already consumed; request a fresh proof while the kiosk remains PENDING.')
+                cur.execute("SELECT usb_provision_challenge_until>CURRENT_TIMESTAMP live FROM kiosk_identities WHERE id=%s",(int(identity_id),))
+                live=bool((cur.fetchone() or {}).get('live'))
+                if not live: raise PermissionDeniedError('USB enrollment challenge expired; request a fresh physical proof.')
+                if row.get('enroll_approved_until'):
+                    cur.execute("SELECT enroll_approved_until>CURRENT_TIMESTAMP live FROM kiosk_identities WHERE id=%s",(int(identity_id),))
+                    if bool((cur.fetchone() or {}).get('live')):
+                        raise ConflictError('Kiosk already has an approval window from another flow; do not replace it.')
+                station_id=int(row.get('usb_provision_station_id') or 0)
+                if not station_id: raise ConflictError('USB provisioning challenge has no bound station.')
+                cur.execute("""UPDATE kiosk_identities SET device_id=%s,usb_provision_mac=%s,enroll_station_id=%s,
+                    enroll_approved_until=CURRENT_TIMESTAMP+(%s * INTERVAL '1 minute'),enroll_approved_by=%s,
+                    usb_provision_challenge_used=TRUE,updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING enroll_approved_until""",
+                    (device_id,mac,station_id,max(1,min(15,int(approval_ttl_minutes or 15))),str(actor or '')[:80],int(identity_id)))
+                result=cur.fetchone() or {}
+                record_audit(cur,action='KIOSK_USB_PROVISION_APPROVE',entity_type='kiosk_identity',
+                    entity_id=str(identity_id),actor_username=str(actor or '')[:80],
+                    metadata={'device_uuid':device_uuid,'device_id':device_id,'station_id':station_id,
+                              'mac_address':mac,'approved_until':str(result.get('enroll_approved_until'))},
+                    source='kiosk-usb-provisioner')
+                return {'approved':True,'idempotent':False,'device_uuid':device_uuid,'device_id':device_id,
+                        'station_id':station_id,'approved_until':result.get('enroll_approved_until')}
+
+    @staticmethod
+    def enrollment_code(secret_hash:str)->str:
+        """6-char code shown on the kiosk screen and on /kiosk-management so the
+        admin approves the physical device in front of them (the firmware
+        computes the same value locally from its own secret)."""
+        return str(secret_hash or '')[:6].upper()
+
+    def enrollment_contact(self,data:dict[str,Any],last_ip:str=''):
+        """Unknown or PENDING device presenting device_secret.
+        Returns ('PENDING', row, None) or ('ACTIVATED', row, token).
+        Raises PermissionDeniedError when the secret does not match the one
+        first recorded for this device_uuid (no overwrite, no takeover)."""
+        from mesflow.domain.errors import PermissionDeniedError
+        device_uuid=str(data.get('device_uuid') or '').strip()
+        secret=str(data.get('device_secret') or '').strip()
+        if not device_uuid or len(device_uuid)>80: raise ValueError('device_uuid required (<=80 chars)')
+        if not (32<=len(secret)<=128): raise ValueError('device_secret must be 32..128 chars')
+        secret_hash=hashlib.sha256(secret.encode()).hexdigest()
+        requested=str(data.get('station_code') or '').strip()[:40]
+        meta=(str(data.get('device_name') or device_uuid)[:120],str(data.get('firmware_version') or '')[:40],
+              str(data.get('firmware_build') or '')[:80],str(data.get('hardware_model') or '')[:40],
+              str(data.get('hardware_profile') or '')[:80],bool(data.get('ota_capable',False)),str(last_ip or '')[:64])
+        with transaction() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM kiosk_identities WHERE device_uuid=%s FOR UPDATE",(device_uuid,))
+                row=cur.fetchone()
+                if row is None:
+                    cur.execute("SELECT COUNT(*) n FROM kiosk_identities WHERE status='PENDING'")
+                    if int((cur.fetchone() or {}).get('n') or 0)>=self.ENROLL_PENDING_CAP:
+                        raise PermissionDeniedError('Quá nhiều kiosk đang chờ duyệt; quản trị viên cần xử lý danh sách chờ trước.')
+                    cur.execute("""INSERT INTO kiosk_identities(device_uuid,device_id,device_name,status,firmware_version,firmware_build,
+                        hardware_model,hardware_profile,ota_capable,last_ip,last_seen_at,enroll_secret_hash,enroll_station_code)
+                        VALUES(%s,%s,%s,'PENDING',%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP,%s,%s) RETURNING *""",
+                        (device_uuid,str(data.get('device_id') or '')[:80],*meta,secret_hash,requested))
+                    return 'PENDING',cur.fetchone(),None
+                if str(row.get('status') or '').upper()!='PENDING':
+                    raise PermissionDeniedError(f"Kiosk '{device_uuid}' không ở trạng thái chờ đăng ký.")
+                stored=str(row.get('enroll_secret_hash') or '')
+                if stored and not secrets.compare_digest(stored,secret_hash):
+                    raise PermissionDeniedError(
+                        f"Kiosk '{device_uuid}' đã yêu cầu đăng ký bằng khóa thiết bị khác; quản trị viên phải xóa yêu cầu cũ.")
+                cur.execute("SELECT enroll_approved_until IS NOT NULL AND enroll_approved_until>CURRENT_TIMESTAMP AS live FROM kiosk_identities WHERE id=%s",(row['id'],))
+                live=bool((cur.fetchone() or {}).get('live'))
+                if stored and live and row.get('enroll_station_id'):
+                    approved_device_id=str(row.get('device_id') or '')
+                    presented_device_id=str(data.get('device_id') or '').strip()
+                    if approved_device_id and presented_device_id!=approved_device_id:
+                        raise PermissionDeniedError('Kiosk device_id does not match the ID approved from its physical USB proof.')
+                    token=secrets.token_urlsafe(32); token_hash=hashlib.sha256(token.encode()).hexdigest()
+                    cur.execute("""UPDATE kiosk_identities SET status='ACTIVE',station_id=enroll_station_id,token_hash=%s,credential_revoked_at=NULL,
+                        device_name=CASE WHEN btrim(device_name)<>'' THEN device_name ELSE %s END,firmware_version=%s,firmware_build=%s,hardware_model=%s,hardware_profile=%s,ota_capable=%s,last_ip=%s,
+                        enroll_approved_until=NULL,enroll_station_id=NULL,last_seen_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+                        WHERE id=%s RETURNING *""",(token_hash,*meta,row['id']))
+                    return 'ACTIVATED',self._ensure_display_number(cur,cur.fetchone()),token
+                cur.execute("""UPDATE kiosk_identities SET device_id=CASE WHEN %s<>'' THEN %s ELSE device_id END,
+                    enroll_secret_hash=CASE WHEN enroll_secret_hash='' THEN %s ELSE enroll_secret_hash END,
+                    enroll_station_code=CASE WHEN %s<>'' THEN %s ELSE enroll_station_code END,
+                    firmware_version=%s,firmware_build=%s,hardware_model=%s,hardware_profile=%s,ota_capable=%s,last_ip=%s,
+                    last_seen_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *""",
+                    (str(data.get('device_id') or '')[:80],str(data.get('device_id') or '')[:80],secret_hash,requested,requested,*meta[1:],row['id']))
+                return 'PENDING',cur.fetchone(),None
+
+    def approve_enrollment(self,identity_id:int,station_id:int,actor:str,ttl_minutes:int=15):
+        """Admin approval for ONE pending identity, valid ttl_minutes (1..60).
+        The token is never shown to the admin: only the device that holds the
+        recorded secret can claim it, once, before the window closes."""
+        from mesflow.domain.errors import PermissionDeniedError
+        ttl=max(1,min(60,int(ttl_minutes or 15)))
+        with transaction() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM stations WHERE id=%s",(int(station_id),))
+                if not cur.fetchone(): raise NotFoundError('station not found')
+                cur.execute("SELECT * FROM kiosk_identities WHERE id=%s FOR UPDATE",(int(identity_id),))
+                row=cur.fetchone()
+                if not row: raise NotFoundError('kiosk identity not found')
+                if str(row.get('status') or '').upper()!='PENDING':
+                    raise ConflictError('Chỉ duyệt được kiosk đang chờ đăng ký (PENDING).')
+                if not row.get('enroll_secret_hash'):
+                    raise ConflictError('Kiosk chưa gửi khóa thiết bị; cần firmware hỗ trợ đăng ký (ESP 5.6.6+).')
+                cur.execute("""UPDATE kiosk_identities SET enroll_station_id=%s,enroll_approved_by=%s,
+                    enroll_approved_until=CURRENT_TIMESTAMP+make_interval(mins=>%s),updated_at=CURRENT_TIMESTAMP
+                    WHERE id=%s RETURNING *""",(int(station_id),str(actor or '')[:80],ttl,int(identity_id)))
+                return self._ensure_display_number(cur,cur.fetchone(),approved=True)
 
     def bind_legacy(self,data:dict[str,Any],last_ip:str=''):
         device_uuid=str(data.get('device_uuid') or data.get('device_id') or '').strip()
@@ -332,30 +712,49 @@ class KioskRepository:
                 if station_code:
                     cur.execute('SELECT id FROM stations WHERE upper(code)=upper(%s) LIMIT 1',(station_code,)); st=cur.fetchone(); station_id=st['id'] if st else None
                 token=secrets.token_urlsafe(32); token_hash=hashlib.sha256(token.encode()).hexdigest()
-                cur.execute("""INSERT INTO kiosk_identities(device_uuid,device_name,station_id,status,token_hash,firmware_version,firmware_build,hardware_model,ota_capable,last_ip,last_seen_at)
-                  VALUES(%s,%s,%s,'ACTIVE',%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP)
-                  ON CONFLICT(device_uuid) DO UPDATE SET device_name=EXCLUDED.device_name,
+                cur.execute("""INSERT INTO kiosk_identities(device_uuid,device_id,device_name,station_id,status,token_hash,firmware_version,firmware_build,hardware_model,ota_capable,last_ip,last_seen_at)
+                  VALUES(%s,%s,%s,%s,'ACTIVE',%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP)
+                  ON CONFLICT(device_uuid) DO UPDATE SET device_id=EXCLUDED.device_id,device_name=CASE WHEN btrim(kiosk_identities.device_name)<>'' THEN kiosk_identities.device_name ELSE EXCLUDED.device_name END,
                     station_id=COALESCE(EXCLUDED.station_id,kiosk_identities.station_id),status='ACTIVE',
-                    token_hash=EXCLUDED.token_hash,
+                    token_hash=EXCLUDED.token_hash,credential_revoked_at=NULL,
                     firmware_version=EXCLUDED.firmware_version,firmware_build=EXCLUDED.firmware_build,
                     hardware_model=EXCLUDED.hardware_model,ota_capable=EXCLUDED.ota_capable,
                     last_ip=EXCLUDED.last_ip,last_seen_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
                   RETURNING *, CASE WHEN token_hash=%s THEN TRUE ELSE FALSE END token_replaced""",
-                  (device_uuid,str(data.get('device_name') or device_uuid),station_id,token_hash,
+                  (device_uuid,str(data.get('device_id') or device_uuid)[:80],str(data.get('device_name') or device_uuid),station_id,token_hash,
                    str(data.get('app_version') or data.get('firmware_version') or ''),str(data.get('firmware_build') or ''),
                    str(data.get('hardware_model') or ''),bool(data.get('ota_capable',False)),last_ip,token_hash))
                 row=cur.fetchone()
                 # Old firmware needs a token. Reuse is impossible because only hash is stored, so bind rotates token safely.
-                return row,token
+                return self._ensure_display_number(cur,row),token
 
     def set_status(self,identity_id:int,status:str,station_id=None):
+        """Admin status change. Leaving ACTIVE REVOKES the credential durably:
+        token_hash is cleared in the same statement, and ONLY an ACTIVE->ACTIVE
+        update keeps a hash: a hash left on a non-ACTIVE row (legacy data,
+        hand-written SQL) is dropped when the row is re-activated, so no status
+        change can revive an old or leaked token (2026-12-03 audit B8). An
+        ACTIVE row without a hash is refused on every token-gated route
+        (_require_device_token), bridge and observe mode included. Any open enrollment approval window is closed
+        too. A new credential exists only through an explicit issue path:
+        approve-enrollment + the device's own claim, USB provisioning, or
+        "Cấp token". Returns the row plus previous_status / token_revoked."""
         status=str(status or '').upper()
         if status not in {'PENDING','ACTIVE','DISABLED'}: raise ValueError('invalid kiosk status')
         with transaction() as conn:
             with conn.cursor() as cur:
-                cur.execute("UPDATE kiosk_identities SET status=%s,station_id=COALESCE(%s,station_id),updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *",(status,station_id,identity_id))
-                row=cur.fetchone()
-                if not row: raise NotFoundError('kiosk identity not found')
+                cur.execute("SELECT status,token_hash<>'' had_token FROM kiosk_identities WHERE id=%s FOR UPDATE",(identity_id,))
+                before=cur.fetchone()
+                if not before: raise NotFoundError('kiosk identity not found')
+                cur.execute("""UPDATE kiosk_identities SET status=%s,station_id=COALESCE(%s,station_id),
+                    token_hash=CASE WHEN %s='ACTIVE' AND status='ACTIVE' THEN token_hash ELSE '' END,
+                    credential_revoked_at=CASE WHEN token_hash<>'' AND NOT (%s='ACTIVE' AND status='ACTIVE') THEN CURRENT_TIMESTAMP ELSE credential_revoked_at END,
+                    enroll_approved_until=CASE WHEN %s=status THEN enroll_approved_until ELSE NULL END,
+                    enroll_station_id=CASE WHEN %s=status THEN enroll_station_id ELSE NULL END,
+                    updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *""",(status,station_id,status,status,status,status,identity_id))
+                row=self._ensure_display_number(cur,cur.fetchone())
+                row['previous_status']=before['status']
+                row['token_revoked']=bool(before['had_token'] and not (status=='ACTIVE' and before['status']=='ACTIVE'))
                 return row
 
     def events_for_device(self,device_uuid:str,limit:int=300):

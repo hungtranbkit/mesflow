@@ -1,0 +1,17 @@
+{
+  "data_dir": "/var/lib/mesflow-standby",
+  "bind_host": "127.0.0.1",
+  "port": 8765,
+  "main_base_url": "https://mesflow-dev.example.invalid",
+  "node_id": "laptop-dev-1",
+  "node_token_file": "/etc/mesflow-standby/node.token",
+  "site_id": "SITE-DEV",
+  "trusted_keys": {"dev-k1": "<32-byte Ed25519 public key hex from the Main admin>"},
+  "revoked_key_ids": [],
+  "max_soft_age_s": 43200,
+  "max_hard_age_s": 259200,
+  "min_free_mb": 500,
+  "snapshot_poll_s": 300,
+  "backup_dir": "/var/backups/mesflow-standby",
+  "backup_interval_s": 300
+}

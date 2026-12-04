@@ -1,4 +1,4 @@
-import uuid
+import uuid,os
 from flask import Blueprint,g,jsonify,request,session
 from mesflow.web.auth import login_required,permission_required,production_client_required,roles_required
 from mesflow.db.repositories.base import NotFoundError,ConflictError,RepositoryError
@@ -10,10 +10,67 @@ from mesflow.db.connection import transaction,fetch_one
 from mesflow.db.repositories.production_state import reconcile_operation_and_po,reconcile_po_tree
 from mesflow.db.repositories.offline_sync import OfflineSyncRepository
 from mesflow.db.repositories.server_generation import ServerGenerationRepository
+from mesflow.core import instance_identity
 from mesflow.web.errors import api_error_response
 from mesflow.services.session_service import SessionService,StartSessionCommand,FinishSessionCommand
 bp=Blueprint('execution',__name__,url_prefix='/api')
 _session_service=SessionService()
+
+def _m910_usb_service_auth():
+    """Authenticate a dedicated host principal; disabled unless explicitly configured."""
+    from mesflow.services.kiosk_provisioner import validate_service_token
+    configured=os.environ.get('MESFLOW_KIOSK_PROVISIONER_TOKEN_SHA256','')
+    if not configured:
+        return None,(jsonify(ok=False,code='PROVISIONER_SERVICE_DISABLED'),503)
+    if not validate_service_token(request.headers.get('X-MESFlow-Provisioner',''),configured):
+        return None,(jsonify(ok=False,code='PROVISIONER_AUTH_REQUIRED'),401)
+    inst=instance_identity.current()
+    if inst.get('state')!='VERIFIED':
+        return None,(jsonify(ok=False,code='INSTANCE_NOT_VERIFIED'),403)
+    return 'service:m910-usb-provisioner',None
+
+def _m910_usb_uuid_allowed(device_uuid):
+    from mesflow.services.kiosk_provisioner import provisioner_uuid_allowed
+    return provisioner_uuid_allowed(device_uuid,os.environ.get('MESFLOW_KIOSK_PROVISIONER_DEVICE_UUIDS',''))
+
+@bp.get('/kiosk-provisioner/usb/status')
+def m910_usb_provisioner_status():
+    actor,error=_m910_usb_service_auth()
+    if error:return error
+    try:
+        device_uuid=str(request.args.get('device_uuid') or '').strip()
+        if not device_uuid or len(device_uuid)>80:return jsonify(ok=False,code='INVALID_DEVICE_UUID'),400
+        if not _m910_usb_uuid_allowed(device_uuid):return jsonify(ok=False,code='DEVICE_NOT_ALLOWLISTED'),403
+        return jsonify(ok=True,**KioskRepository().usb_provision_status(device_uuid))
+    except Exception as exc:return err(exc)
+
+@bp.post('/kiosk-provisioner/usb/challenge')
+def m910_usb_provisioner_challenge():
+    actor,error=_m910_usb_service_auth()
+    if error:return error
+    try:
+        body=request.get_json(silent=True) or {}; device_uuid=str(body.get('device_uuid') or '').strip()
+        if not _m910_usb_uuid_allowed(device_uuid):return jsonify(ok=False,code='DEVICE_NOT_ALLOWLISTED'),403
+        status=KioskRepository().usb_provision_status(device_uuid)
+        if status.get('status')!='PENDING' or not status.get('provisionable'):
+            return jsonify(ok=False,code='IDENTITY_NOT_PROVISIONABLE'),409
+        result=KioskRepository().issue_usb_provision_challenge(int(status['identity_id']),actor)
+        return jsonify(ok=True,**result)
+    except Exception as exc:return err(exc)
+
+@bp.post('/kiosk-provisioner/usb/complete')
+def m910_usb_provisioner_complete():
+    actor,error=_m910_usb_service_auth()
+    if error:return error
+    try:
+        body=request.get_json(silent=True) or {}; device_uuid=str(body.get('device_uuid') or '').strip()
+        if not _m910_usb_uuid_allowed(device_uuid):return jsonify(ok=False,code='DEVICE_NOT_ALLOWLISTED'),403
+        status=KioskRepository().usb_provision_status(device_uuid)
+        if status.get('status')!='PENDING':
+            return jsonify(ok=False,code='IDENTITY_NOT_PENDING'),409
+        result=KioskRepository().complete_usb_provision(int(status['identity_id']),body,actor)
+        return jsonify(ok=True,**result)
+    except Exception as exc:return err(exc)
 
 class KioskRepositoryLookup:
     @staticmethod
@@ -79,6 +136,7 @@ def register():
 @roles_required('admin','manager')
 def approve(identity_id):
     try:
+        _require_same_origin_json()
         row,token=KioskRepository().approve(identity_id,int((request.get_json(silent=True) or {})['station_id']))
         AuditRepository().log(str(session.get('username','')),'KIOSK_APPROVE','kiosk_identity',str(identity_id),{'station_id':int((request.get_json(silent=True) or {})['station_id'])})
         return jsonify(ok=True,identity=row,token=token)
@@ -87,9 +145,10 @@ def approve(identity_id):
 def heartbeat():
     body=request.get_json(silent=True) or {}
     try:
-        KioskRepository().verify_token(str(body.get('device_uuid','')),str(request.headers.get('X-Kiosk-Token','')))
-        status=KioskRepository().heartbeat(str(body['device_uuid']),body)
-        return jsonify(ok=True,status=status)
+        identity=KioskRepository().verify_token(str(body.get('device_uuid','')),str(request.headers.get('X-Kiosk-Token','')))
+        status=KioskRepository().heartbeat(str(body['device_uuid']),body,details=_heartbeat_details(body,str(identity['device_uuid'])))
+        display_number=status.pop('display_number',None)
+        return jsonify(ok=True,status=status,device_name=identity.get('device_name') or '',display_number=display_number,details_verified=True)
     except Exception as exc: return err(exc)
 @bp.get('/work-sessions')
 @login_required
@@ -334,6 +393,115 @@ def _legacy_kiosk_identity(body=None):
     row, _token = KioskRepository().bind_legacy(bind_body, request.remote_addr or '')
     return row
 
+def _kiosk_token_state(identity):
+    """'ok' | 'missing' | 'mismatch' for THIS identity's X-Kiosk-Token."""
+    import hashlib,hmac
+    presented=str(request.headers.get('X-Kiosk-Token') or '').strip()
+    expected=str(identity.get('token_hash') or '')
+    if not presented: return 'missing'
+    if expected and hmac.compare_digest(hashlib.sha256(presented.encode()).hexdigest(),expected): return 'ok'
+    return 'mismatch'
+
+
+def _observe_kiosk_token(identity,state,outcome):
+    """Best-effort per-device/route/reason/outcome counter (kiosk_token_observations).
+    Evidence for the observe -> enforce switch; never breaks the request."""
+    try:
+        from mesflow.db.connection import transaction
+        route=str(getattr(request.url_rule,'rule','') or request.path)[:120]
+        with transaction() as conn:
+            with conn.cursor() as cur:
+                # Outcome is part of the key (a refusal is never overwritten by a
+                # later allow). Heartbeat telemetry is sampled: at most one write
+                # per key per minute; every non-telemetry outcome is counted.
+                cur.execute("""INSERT INTO kiosk_token_observations(device_uuid,route,reason,outcome,hits,first_seen_at,last_seen_at)
+                    VALUES(%s,%s,%s,%s,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                    ON CONFLICT(device_uuid,route,reason,outcome) DO UPDATE SET hits=kiosk_token_observations.hits+1,
+                    last_seen_at=CURRENT_TIMESTAMP
+                    WHERE EXCLUDED.outcome<>'telemetry' OR kiosk_token_observations.last_seen_at<CURRENT_TIMESTAMP-INTERVAL '60 seconds'""",
+                    (str(identity.get('device_uuid') or '')[:80],route,state,outcome))
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception('kiosk token observation failed')
+
+
+def _require_device_token(identity):
+    """Data/mutation routes: the caller must hold THIS identity's current
+    kiosk token, not merely know its public device_uuid. A token issued to a
+    different kiosk (or by a different server) is rejected the same way.
+
+    MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe lets a failing request through
+    and only records it: ESP firmware treats a 403 on START/FINISH as a final
+    business rejection and DROPS the transaction, so a fleet must first run
+    in observe mode until kiosk_token_observations shows no would-be refusal
+    for any ACTIVE kiosk. Every failure is counted in both modes."""
+    import logging
+    from mesflow.core.config import settings
+    from mesflow.domain.errors import PermissionDeniedError
+    state=_kiosk_token_state(identity)
+    if state=='ok':
+        return identity
+    # A credential REVOKED by an admin (status left ACTIVE, B8) and not
+    # re-issued since is refused in every mode: neither the bridge nor observe
+    # may turn a revoked kiosk back into a uuid-only one after someone sets it
+    # ACTIVE via /status. Legacy kiosks that never held a token are unaffected.
+    if identity.get('credential_revoked_at'):
+        _observe_kiosk_token(identity,state,'refused')
+        raise PermissionDeniedError(
+            'KIOSK_REENROLL_REQUIRED: kiosk chưa có token sau khi bị thu hồi -- đăng ký lại qua /kiosk-management.')
+    if settings.allow_legacy_tokenless_kiosk and state=='missing':
+        _observe_kiosk_token(identity,state,'allowed_bridge')
+        logging.getLogger(__name__).warning(
+            'MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1: tokenless request for device_uuid=%s path=%s',
+            identity.get('device_uuid'),request.path)
+        return identity
+    if settings.kiosk_token_enforcement=='observe':
+        _observe_kiosk_token(identity,state,'allowed_observe')
+        logging.getLogger(__name__).warning(
+            'MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe: would refuse (%s) device_uuid=%s path=%s',
+            state,identity.get('device_uuid'),request.path)
+        return identity
+    _observe_kiosk_token(identity,state,'refused')
+    raise PermissionDeniedError(
+        'KIOSK_TOKEN_REQUIRED: kiosk token không hợp lệ cho thiết bị này -- cần liên kết lại qua /kiosk-management.')
+
+def _require_same_origin_json(require_json=True):
+    """CSRF guard for session-authenticated kiosk credential routes.
+    Browsers mark every fetch with Sec-Fetch-Site; a request initiated by
+    another site -- including a sibling subdomain, which SameSite=Lax cookies
+    do NOT stop -- is refused. Requiring an application/json body also forces
+    a CORS preflight that this app never answers, so a plain HTML form or
+    text/plain beacon cannot reach the handler even from old browsers."""
+    from mesflow.domain.errors import PermissionDeniedError
+    site=str(request.headers.get('Sec-Fetch-Site') or '').strip().lower()
+    if site in ('cross-site','same-site'):
+        raise PermissionDeniedError('CROSS_SITE_REQUEST_REFUSED: thao tác quản trị kiosk phải gửi từ chính trang MESFlow.')
+    origin=str(request.headers.get('Origin') or '').strip()
+    if origin:
+        from urllib.parse import urlsplit
+        from mesflow.core.config import settings
+        host=(urlsplit(origin).netloc if origin.lower()!='null' else '').lower()
+        allowed={str(request.host or '').lower()}|{x.strip().lower() for x in settings.trusted_admin_origins.split(',') if x.strip()}
+        if not host or host not in allowed:
+            raise PermissionDeniedError('CROSS_SITE_REQUEST_REFUSED: Origin không khớp với MESFlow.')
+    if require_json and not request.is_json:
+        raise PermissionDeniedError('JSON_REQUIRED: thao tác quản trị kiosk chỉ nhận application/json.')
+
+
+def _kiosk_enrollment_response(body):
+    state,row,token=KioskRepository().enrollment_contact(body,request.remote_addr or '')
+    if state=='ACTIVATED':
+        station=fetch_one("SELECT code FROM stations WHERE id=%s",(row.get('station_id'),)) if row.get('station_id') else None
+        generation=ServerGenerationRepository().current()
+        AuditRepository().log('kiosk:'+str(row['device_uuid'])[:60],'KIOSK_ENROLLMENT_CLAIMED','kiosk_identity',str(row['id']),
+                              {'station_id':row.get('station_id'),'approved_by':row.get('enroll_approved_by') or ''})
+        return jsonify(ok=True,enrolled=True,kiosk_token=token,device_uuid=row['device_uuid'],device_id=str(body.get('device_id') or row['device_uuid']),
+                       device_name=row.get('device_name'),display_number=row.get('display_number'),station_id=row.get('station_id'),station_code=(station or {}).get('code') or '',
+                       enabled=True,config_version=1,cluster_id=generation['cluster_id'],generation_id=generation['generation_id'])
+    code=KioskRepository.enrollment_code(row.get('enroll_secret_hash'))
+    return jsonify(ok=False,error='KIOSK_ENROLLMENT_PENDING',enrollment_code=code,display_number=row.get('display_number'),
+                   message=f"Kiosk chờ duyệt. Mã xác nhận {code}: quản trị viên duyệt đúng mã này tại /kiosk-management."),403
+
 @bp.post('/kiosk/bind')
 @bp.post('/kiosk/connect')
 def legacy_kiosk_bind():
@@ -346,6 +514,16 @@ def legacy_kiosk_bind():
         if not device:
             raise ValueError('device_id required')
         existing=fetch_one("SELECT status,token_hash FROM kiosk_identities WHERE device_uuid=%s LIMIT 1",(device,))
+        # Hardware enrollment (0056): an unknown or PENDING device that proves
+        # possession of its own device_secret is recorded as PENDING (visible
+        # with its 6-char code on /kiosk-management) and gets its token only
+        # after an admin approves that one identity, within the approval
+        # window. Takes precedence over legacy autobind only for PENDING rows;
+        # an unknown device with autobind ON keeps the legacy behavior.
+        status_now=str((existing or {}).get('status') or '').upper()
+        has_secret=bool(str(body.get('device_secret') or '').strip())
+        if has_secret and body.get('device_uuid') and (status_now=='PENDING' or (not existing and not settings.allow_legacy_kiosk_autobind)):
+            return _kiosk_enrollment_response(body)
         if existing and str(existing.get('status') or '').upper()!='ACTIVE':
             raise PermissionDeniedError(
                 f"Kiosk '{device}' đang ở trạng thái {existing.get('status')} -- chỉ quản trị viên mới có thể kích hoạt lại."
@@ -377,14 +555,32 @@ def legacy_kiosk_bind():
         row,token=KioskRepository().bind_legacy(body,request.remote_addr or '')
         station = KioskRepositoryLookup.station(str(body.get('station_code') or '')) if body.get('station_code') else None
         generation=ServerGenerationRepository().current()
-        return jsonify(ok=True,kiosk_token=token,device_uuid=row['device_uuid'],device_id=str(body.get('device_id') or row['device_uuid']),device_name=row.get('device_name'),station_id=row.get('station_id'),station_code=(station or {}).get('code') if station else body.get('station_code'),enabled=row['status']=='ACTIVE',config_version=1,cluster_id=generation['cluster_id'],generation_id=generation['generation_id'])
+        return jsonify(ok=True,kiosk_token=token,device_uuid=row['device_uuid'],device_id=str(body.get('device_id') or row['device_uuid']),device_name=row.get('device_name'),display_number=row.get('display_number'),station_id=row.get('station_id'),station_code=(station or {}).get('code') if station else body.get('station_code'),enabled=row['status']=='ACTIVE',config_version=1,cluster_id=generation['cluster_id'],generation_id=generation['generation_id'])
     except Exception as exc: return err(exc)
+
+def _heartbeat_details(body,identity_uuid):
+    """Validated device details (ESP #64 flat contract v1) plus the origin
+    this server observed the request on -- kept apart from the device's own
+    claim of its configured server. Only called after the kiosk token was
+    proven for `identity_uuid`; a body naming another device_uuid gets no
+    device details stored."""
+    import logging
+    from mesflow.core.config import settings
+    from mesflow.domain import kiosk_details
+    details=kiosk_details.from_heartbeat(body,identity_uuid)
+    if details.pop('uuid_mismatch',False):
+        logging.getLogger(__name__).warning('heartbeat device_uuid does not match the authenticated kiosk %s; details ignored',identity_uuid)
+    details['observed_server_origin']=kiosk_details.observed_origin(
+        request.scheme,request.host or '',request.headers.get('X-Forwarded-Proto',''),settings.trusted_proxy_count>0)
+    return details
 
 @bp.post('/station/heartbeat')
 def legacy_station_heartbeat():
     body=request.get_json(silent=True) or {}
     try:
         identity=_legacy_kiosk_identity(body)
+        # Telemetry only (never refuses): which token this kiosk presents.
+        _observe_kiosk_token(identity,_kiosk_token_state(identity),'telemetry')
         device=str(identity['device_uuid'])
         mapped={
           'ui_state':body.get('ui_state','UNKNOWN'),'health_state':'ERROR' if body.get('last_error') else 'OK',
@@ -392,11 +588,23 @@ def legacy_station_heartbeat():
           'free_heap':body.get('free_heap'),'last_error':body.get('last_error') or '',
           'firmware_version':body.get('firmware_version') or body.get('app_version') or '',
           'firmware_build':body.get('firmware_build') or '', 'hardware_model':body.get('hardware_model') or '',
+          'hardware_profile':body.get('hardware_profile') or '', 'firmware_artifact_id':body.get('firmware_artifact_id') or '',
           'ota_capable':bool(body.get('ota_capable',False)),
           'boot_id':body.get('boot_id') or '',
           'uptime_seconds':body.get('uptime_seconds') or 0,
           'boot_reason':body.get('boot_reason') or ''}
-        status=KioskRepository().heartbeat(device,mapped)
+        # Only a heartbeat carrying THIS identity's current token may refresh
+        # the identity, its network details or its online state. Old firmware
+        # (or anyone who knows the public device_uuid) without the token still
+        # gets the same 200 response shape -- so no fielded kiosk is pushed
+        # into a rebind loop -- but only the "unverified heartbeat seen"
+        # marker moves; the dashboard shows that kiosk as unverified/offline.
+        verified=KioskRepository.token_matches(identity.get('token_hash'),request.headers.get('X-Kiosk-Token'))
+        if verified:
+            status=KioskRepository().heartbeat(device,mapped,details=_heartbeat_details(body,device))
+        else:
+            KioskRepository().record_unverified_heartbeat(device)
+            status={'device_uuid':device,'details_verified':False,'display_number':identity.get('display_number')}
         # DR reconciliation trigger (audit section 6/8): every heartbeat carries
         # the CURRENT cluster/generation. The kiosk compares generation_id to
         # what it stored at last bind/reconcile; a mismatch means it is now
@@ -404,7 +612,12 @@ def legacy_station_heartbeat():
         # successful sync, and it must enter RECONCILING before trusting its
         # "everything up to my last ACK is durable" assumption again.
         generation=ServerGenerationRepository().current()
-        return jsonify(ok=True,enabled=True,config_version=1,status=status,cluster_id=generation['cluster_id'],generation_id=generation['generation_id'])
+        # Instance-scoped OTA endpoint, delivered over this already-authenticated
+        # kiosk channel: the ESP adopts it instead of any compiled default.
+        ota=instance_identity.current()
+        display_number=status.pop('display_number',None)
+        return jsonify(ok=True,enabled=True,config_version=1,status=status,details_verified=verified,device_name=identity.get('device_name') or '',display_number=display_number,cluster_id=generation['cluster_id'],generation_id=generation['generation_id'],
+                       instance_id=ota['instance_id'],ota_agent_url=ota['ota_agent_url'] if ota['state']=='VERIFIED' else '')
     except Exception as exc: return err(exc)
 
 @bp.post('/kiosk/reconcile')
@@ -419,7 +632,7 @@ def kiosk_reconcile():
     of that endpoint's idempotency guarantees still apply unchanged."""
     body=request.get_json(silent=True) or {}
     try:
-        identity=_legacy_kiosk_identity(body)
+        identity=_require_device_token(_legacy_kiosk_identity(body))
         device=str(identity['device_uuid'])
         result=OfflineSyncRepository().reconcile(
             device,
@@ -436,7 +649,7 @@ def kiosk_reconcile():
 def legacy_station_events_sync():
     body=request.get_json(silent=True) or {}
     try:
-        identity=_legacy_kiosk_identity(body)
+        identity=_require_device_token(_legacy_kiosk_identity(body))
         device=str(identity['device_uuid'])
         items=body.get('events') or []
         if not isinstance(items,list) or len(items)>25: raise ValueError('events must be an array with at most 25 items')
@@ -455,7 +668,7 @@ def legacy_station_events_sync():
 def kiosk_offline_snapshot():
     try:
         body={'device_id':request.headers.get('X-Device-ID','')}
-        identity=_legacy_kiosk_identity(body)
+        identity=_require_device_token(_legacy_kiosk_identity(body))
         station=fetch_one("SELECT code FROM stations WHERE id=%s",(identity.get('station_id'),)) if identity.get('station_id') else None
         return jsonify(ok=True,**OfflineSyncRepository().snapshot(str(identity['device_uuid']),str((station or {}).get('code') or '')))
     except Exception as exc:return err(exc)
@@ -463,7 +676,12 @@ def kiosk_offline_snapshot():
 @bp.get('/kiosk-management/overview')
 @roles_required('admin','manager')
 def kiosk_management_overview():
-    try:return jsonify(ok=True,**KioskRepository().management_overview())
+    try:
+        from mesflow.core.config import settings
+        # This server's own configured label, so the UI can compare a kiosk's
+        # claimed server against where it is actually being managed.
+        server={'environment':str(settings.environment or '')[:40],'role':str(settings.server_role or '')[:40]}
+        return jsonify(ok=True,server=server,**KioskRepository().management_overview())
     except Exception as exc:return err(exc)
 
 @bp.get('/kiosk-management/<path:device_uuid>/events')
@@ -472,13 +690,89 @@ def kiosk_management_events(device_uuid):
     try:return jsonify(ok=True,items=KioskRepository().events_for_device(device_uuid,int(request.args.get('limit',300))))
     except Exception as exc:return err(exc)
 
+@bp.patch('/kiosk-management/<int:identity_id>/name')
+@roles_required('admin','manager')
+def kiosk_management_rename(identity_id):
+    try:
+        _require_same_origin_json(False)
+        body=request.get_json(silent=True)
+        if not isinstance(body,dict) or set(body)!={'device_name'}:
+            raise ValueError('Chỉ gửi tên kiosk trong trường device_name.')
+        row,changed,previous=KioskRepository().rename(identity_id,body['device_name'])
+        if changed:
+            AuditRepository().log(str(session.get('username','')),'KIOSK_RENAME','kiosk_identity',str(identity_id),
+                                  {'previous_name':previous,'device_name':row['device_name']})
+        return jsonify(ok=True,item=dict(row),changed=changed)
+    except Exception as exc:return err(exc)
+
+
 @bp.post('/kiosk-management/<int:identity_id>/status')
 @roles_required('admin','manager')
 def kiosk_management_status(identity_id):
     try:
+        _require_same_origin_json()
         body=request.get_json(silent=True) or {}; row=KioskRepository().set_status(identity_id,body.get('status'),body.get('station_id'))
-        AuditRepository().log(str(session.get('username','')),'KIOSK_STATUS_CHANGE','kiosk_identity',str(identity_id),body)
+        AuditRepository().log(str(session.get('username','')),'KIOSK_STATUS_CHANGE','kiosk_identity',str(identity_id),
+                              {'status':row.get('status'),'previous_status':row.get('previous_status'),'station_id':body.get('station_id'),
+                               'token_revoked':row.get('token_revoked'),'device_uuid':row.get('device_uuid')})
+        row.pop('token_hash',None); row.pop('enroll_secret_hash',None)
         return jsonify(ok=True,item=row)
+    except Exception as exc:return err(exc)
+
+@bp.post('/kiosk-management/<int:identity_id>/approve-enrollment')
+@roles_required('admin','manager')
+def kiosk_management_approve_enrollment(identity_id):
+    """Approve ONE pending hardware kiosk for a short window (default 15 min).
+    No token is returned here; the device claims it with its own secret.
+    Refused unless this instance identity is VERIFIED (a cloned DB must not
+    hand out credentials for another install's devices)."""
+    try:
+        from mesflow.core import instance_identity
+        from mesflow.domain.errors import PermissionDeniedError
+        _require_same_origin_json()
+        body=request.get_json(silent=True) or {}
+        inst=instance_identity.current()
+        if inst.get('state')!='VERIFIED':
+            raise PermissionDeniedError(f"Instance MESFlow chưa VERIFIED ({inst.get('state')}); không duyệt đăng ký kiosk.")
+        actor=str(session.get('username',''))
+        row=KioskRepository().approve_enrollment(identity_id,int(body.get('station_id') or 0),actor,int(body.get('ttl_minutes') or 15))
+        AuditRepository().log(actor,'KIOSK_ENROLLMENT_APPROVE','kiosk_identity',str(identity_id),
+                              {'station_id':row.get('enroll_station_id'),'until':str(row.get('enroll_approved_until')),'instance_id':inst.get('instance_id')})
+        return jsonify(ok=True,identity_id=row['id'],device_uuid=row['device_uuid'],display_number=row.get('display_number'),station_id=row.get('enroll_station_id'),
+                       approved_until=row.get('enroll_approved_until'),enrollment_code=KioskRepository.enrollment_code(row.get('enroll_secret_hash')))
+    except Exception as exc:return err(exc)
+
+@bp.post('/kiosk-management/<int:identity_id>/usb-enrollment/challenge')
+@roles_required('admin')
+def kiosk_management_usb_enrollment_challenge(identity_id):
+    """Start a short challenge for the ESP physically attached over USB."""
+    try:
+        _require_same_origin_json(False)
+        from mesflow.domain.errors import PermissionDeniedError
+        inst=instance_identity.current()
+        if inst.get('state')!='VERIFIED':
+            raise PermissionDeniedError(f"Instance MESFlow chưa VERIFIED ({inst.get('state')}); không provision kiosk.")
+        actor=str(session.get('username',''))
+        result=KioskRepository().issue_usb_provision_challenge(identity_id,actor)
+        return jsonify(ok=True,**result)
+    except Exception as exc:return err(exc)
+
+@bp.post('/kiosk-management/<int:identity_id>/usb-enrollment/complete')
+@roles_required('admin')
+def kiosk_management_usb_enrollment_complete(identity_id):
+    """Verify the connected ESP's one-time proof and open its claim window."""
+    try:
+        _require_same_origin_json(False)
+        from mesflow.domain.errors import PermissionDeniedError
+        inst=instance_identity.current()
+        if inst.get('state')!='VERIFIED':
+            raise PermissionDeniedError(f"Instance MESFlow chưa VERIFIED ({inst.get('state')}); không provision kiosk.")
+        body=request.get_json(silent=True) or {}
+        actor=str(session.get('username',''))
+        result=KioskRepository().complete_usb_provision(identity_id,body,actor)
+        # The token is deliberately not returned to the browser. The device
+        # claims it once through its normal HTTPS /api/kiosk/connect retry.
+        return jsonify(ok=True,**result)
     except Exception as exc:return err(exc)
 
 @bp.get('/kiosk-management/generation')
@@ -570,7 +864,7 @@ def legacy_group_start():
                 'Một nhân viên chỉ có thể có một phiên làm việc đang mở -- không thể Start nhiều Operation cùng lúc cho một nhân viên. '
                 'Hãy Start từng Operation một lượt.'
             )
-        identity=_legacy_kiosk_identity(body)
+        identity=_require_device_token(_legacy_kiosk_identity(body))
         device=str(identity['device_uuid'])
         emp=KioskRepositoryLookup.employee(str(body.get('worker_qr') or ''),str(body.get('worker_qr') or '').split('|')[-1])
         if not emp: raise NotFoundError('employee not found')
@@ -589,7 +883,7 @@ def legacy_group_start():
 def legacy_group_finish():
     body=request.get_json(silent=True) or {}
     try:
-        identity=_legacy_kiosk_identity(body)
+        identity=_require_device_token(_legacy_kiosk_identity(body))
         device=str(identity['device_uuid'])
         station=KioskRepositoryLookup.station(str(body.get('station_id') or request.headers.get('X-Station-ID') or ''))
         results=list(body.get('results') or [])

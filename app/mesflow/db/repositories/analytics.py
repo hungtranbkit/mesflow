@@ -37,6 +37,20 @@ class AuditRepository:
                 cur.execute("""INSERT INTO audit_logs(actor_username,action,entity_type,entity_id,details_json)
                 VALUES(%s,%s,%s,%s,%s) RETURNING *""",(actor_username or '',action,entity_type,entity_id,json.dumps(details or {},ensure_ascii=False)))
                 return cur.fetchone()
+    def recent_login_failures(self,username:str,window_minutes:int,device:str='')->int:
+        """LOGIN_FAILED rows for this username inside the window, in ONE bucket:
+        the given login-device nonce, or (device='') every unknown client."""
+        row=fetch_one("""SELECT count(*) n FROM audit_logs WHERE action='LOGIN_FAILED'
+            AND lower(actor_username)=lower(%s) AND created_at>CURRENT_TIMESTAMP-make_interval(mins=>%s)
+            AND COALESCE(details_json::jsonb->>'device','')=%s""",
+            (username,int(window_minutes),str(device or '')))
+        return int((row or {}).get('n') or 0)
+    def recently_throttled(self,username:str,device:str='',seconds:int=60)->bool:
+        """Bound audit growth: at most one LOGIN_THROTTLED row per bucket per minute."""
+        row=fetch_one("""SELECT 1 FROM audit_logs WHERE action='LOGIN_THROTTLED'
+            AND lower(actor_username)=lower(%s) AND created_at>CURRENT_TIMESTAMP-make_interval(secs=>%s)
+            AND COALESCE(details_json::jsonb->>'device','')=%s LIMIT 1""",(username,int(seconds),str(device or '')))
+        return bool(row)
     def list(self,limit:int=200,action:str='',entity_type:str='',entity_id:str='',actor:str='',
              employee_id:int|None=None,date_from:str='',date_to:str='',correlation_id:str='',category:str=''):
         # Business Audit Trail filters (Nhật ký nghiệp vụ) -- Time/User/
@@ -419,7 +433,7 @@ class DashboardRepository:
         LEFT JOIN terminal_rollup tr ON tr.production_order_id=po.id
         LEFT JOIN progress_rollup pg ON pg.production_order_id=po.id
         LEFT JOIN repair_rollup rr ON rr.production_order_id=po.id
-        ORDER BY po.updated_at DESC LIMIT %s""",(min(max(limit,1),500),))
+        ORDER BY po.created_at DESC NULLS LAST,po.id DESC LIMIT %s""",(min(max(limit,1),500),))
     def operation_overview(self,limit:int=1000):
         pending, scrap = repair_pending_sql('o'), scrap_total_sql('o')
         rows=fetch_all(f"""SELECT po.id po_id,po.code po_code,po.product,po.status po_status,po.planned_quantity,po.due_date,

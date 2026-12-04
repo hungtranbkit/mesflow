@@ -24,7 +24,11 @@ async function renderQrPrintCenter(){
       operation_sort:Number(row.operation_sort??0),
       operation_type:OpPolicy.typeOf(row),
       parent_name:String(row.parent_name??''),
-      qr_payload:String(row.qr_payload??row.qr??row.payload??(['EMPLOYEE','OPERATION','PART','PRODUCTION_ORDER'].includes(String(type).toUpperCase())?`WF|${String(type).toUpperCase()==='PRODUCTION_ORDER'?'PO':String(type).toUpperCase()==='OPERATION'?'OP':String(type).toUpperCase()==='EMPLOYEE'?'EMP':'PART'}|${row.code??row.employee_no??row.operation_code??row.part_code??row.po_code??''}`:''))
+      qr_payload:String(String(type).toUpperCase()==='OPERATION'
+        ? (row.qr_payload??(row.id!=null?`WF|OPID|${row.id}`:''))
+        : (row.qr_payload??row.qr??row.payload??(['EMPLOYEE','PART','PRODUCTION_ORDER'].includes(String(type).toUpperCase())
+          ? `WF|${String(type).toUpperCase()==='PRODUCTION_ORDER'?'PO':String(type).toUpperCase()==='EMPLOYEE'?'EMP':'PART'}|${row.code??row.employee_no??row.part_code??row.po_code??''}`
+          : '')))
     })).filter(x=>x.code||x.qr_payload);
   };
   const itemKey=x=>`${x.qr_type}:${x.id}`;

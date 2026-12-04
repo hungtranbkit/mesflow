@@ -98,6 +98,44 @@ def test_a_legacy_file_without_the_new_column_still_imports(api, db, one_operati
     assert row['name'] == 'Tên mới' and row['sort_order'] == 3
 
 
+def test_imported_opid_is_rebound_to_the_newly_inserted_operation(api, db, one_operation):
+    """A workbook copied from a template cannot copy its source row identity."""
+    sfx = one_operation['suffix']
+    with db.cursor() as cur:
+        cur.execute("""INSERT INTO production_orders(code,product,planned_quantity,status)
+            VALUES(%s,'SP',10,'IN_PROGRESS') RETURNING id""", (f'PO-XL-NEW-{sfx}',))
+        po_id = cur.fetchone()['id']
+        cur.execute("""INSERT INTO parts(production_order_id,code,name,sort_order)
+            VALUES(%s,%s,%s,0) RETURNING id""", (po_id, f'PXL-NEW-{sfx}', f'Part New {sfx}'))
+        cur.fetchone()
+    code = f'XL-NEW-{sfx}'
+    response = _upload(api, [[code, 'SP', f'PO-XL-NEW-{sfx}', f'Part New {sfx}', 0,
+                              'Cloned OP', '', 10, 0, 0, 'PLANNED',
+                              f"WF|OPID|{one_operation['op_id']}"]], LEGACY_HEADERS)
+    assert response.status_code == 200, response.text[:400]
+    with db.cursor() as cur:
+        cur.execute('SELECT id,qr FROM operations WHERE code=%s', (code,))
+        created = cur.fetchone()
+    assert created['qr'] == f"WF|OPID|{created['id']}"
+    assert created['id'] != one_operation['op_id']
+    from mesflow.domain.qr_identity import resolve_operation_id
+    assert resolve_operation_id(created['qr']) == created['id']
+    with db.cursor() as cur:
+        cur.execute('DELETE FROM operations WHERE id=%s', (created['id'],))
+        cur.execute('DELETE FROM parts WHERE production_order_id=%s', (po_id,))
+        cur.execute('DELETE FROM production_orders WHERE id=%s', (po_id,))
+
+
+def test_existing_row_import_rejects_an_opid_from_another_operation(api, db, one_operation):
+    response = _upload(api, [[one_operation['code'], 'SP', one_operation['po_code'],
+                              one_operation['part_name'], 0, 'Tên', '', 10, 0, 0,
+                              'PLANNED', f"WF|OPID|{one_operation['op_id'] + 123456}"]], LEGACY_HEADERS)
+    assert response.status_code >= 400, response.text[:400]
+    with db.cursor() as cur:
+        cur.execute('SELECT qr FROM operations WHERE id=%s', (one_operation['op_id'],))
+        assert cur.fetchone()['qr'] == f"WF|OP|{one_operation['code']}"
+
+
 def test_the_row_id_identifies_the_operation_even_when_the_code_column_is_stale(api, db, one_operation):
     """Mã trong file đã cũ đi so với hệ thống -> phải nói ra, không ghi đè bừa."""
     with db.cursor() as cur:

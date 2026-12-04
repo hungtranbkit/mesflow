@@ -1,0 +1,42 @@
+[Unit]
+Description=MESFlow Local Standby (read-only cache; manual emergency journal)
+Documentation=file:///opt/mesflow-standby/docs/RUNBOOK.md
+# Starts before any login: the kiosk browser may come up after it.
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mesflow-standby
+Group=mesflow-standby
+Environment=MESFLOW_STANDBY_CONFIG=/etc/mesflow-standby/config.json
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/mesflow-standby
+WorkingDirectory=/opt/mesflow-standby
+ExecStartPre=/usr/bin/python3 -m mesflow_standby verify
+ExecStart=/usr/bin/python3 -m mesflow_standby serve
+Restart=on-failure
+RestartSec=3
+# Give SQLite time to finish a commit on stop; SIGKILL is still safe (WAL + FULL sync).
+TimeoutStopSec=20
+KillSignal=SIGTERM
+# Hardening: the service only needs its own data/backup dirs and loopback.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/mesflow-standby /var/backups/mesflow-standby
+StateDirectory=mesflow-standby
+StateDirectoryMode=0700
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

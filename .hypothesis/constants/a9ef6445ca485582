@@ -1,4 +1,0 @@
-# file: /w/app/mesflow/db/repositories/base.py
-# hypothesis_version: 6.140.2
-
-[200, ' WHERE {}=%s', ',', '23505', 'No writable fields', 'id', 'o', 'sqlstate', 'ws', '{}={}']
