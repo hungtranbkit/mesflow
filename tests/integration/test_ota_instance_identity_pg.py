@@ -44,7 +44,7 @@ def _register_and_approve(api, db):
         station = cur.fetchone()
     approve = api.post(f'{BASE_URL}/api/kiosk-identities/{identity_id}/approve', json={'station_id': station['id']}, timeout=10)
     assert approve.status_code == 200, approve.text
-    return device, station['code']
+    return device, station['code'], approve.json()['token']
 
 
 def test_migration_0055_schema_and_single_stable_instance_id(db):
@@ -61,7 +61,7 @@ def test_migration_0055_schema_and_single_stable_instance_id(db):
 
 
 def test_heartbeat_persists_profile_and_returns_instance(api, db):
-    device, station_code = _register_and_approve(api, db)
+    device, station_code, token = _register_and_approve(api, db)
     inst = requests.get(f'{BASE_URL}/api/internal/instance', headers=INTERNAL, timeout=10)
     assert inst.status_code == 200, inst.text
     inst = inst.json()
@@ -71,7 +71,7 @@ def test_heartbeat_persists_profile_and_returns_instance(api, db):
     hb = requests.post(f'{BASE_URL}/api/station/heartbeat', json={
         'device_uuid': device, 'ui_state': 'READY', 'firmware_version': '5.6.3', 'firmware_build': '20261111.0001',
         'hardware_profile': 'es3c28p-n16r8-m910-gm65uart1', 'firmware_artifact_id': 'a' * 64, 'ota_capable': True,
-    }, timeout=10)
+    }, headers={'X-Kiosk-Token': token}, timeout=10)  # identity fields are written only for the kiosk's own token
     assert hb.status_code == 200, hb.text
     body = hb.json()
     assert body['instance_id'] == inst['instance_id']
