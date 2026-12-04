@@ -25,7 +25,7 @@ Builds on `71.0.0.400` (#73, schema `0063`). With the flag OFF nothing else chan
 
 ## Verify after deploy
 
-- `/health` and `/version` report `71.0.0.401`.
+- `GET /api/system/version` reports `71.0.0.401`; `GET /api/system/ready` reports `migration_head` `0064_local_standby`.
 - The `alembic_version` row is `0064_local_standby`.
 - With the flag OFF: `GET /api/standby/v1/snapshot` and `/api/standby/v1/admin/console` return 404.
 - Normal START/FINISH through the kiosk works as before.

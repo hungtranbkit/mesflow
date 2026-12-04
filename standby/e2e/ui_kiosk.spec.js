@@ -24,6 +24,7 @@ const check = (n, ok, d = '') => { results.push({ name: n, ok: !!ok, detail: d }
   await page.selectOption('#activateForm [name=second_path]', 'PHONE_4G');
   await page.fill('#activateForm [name=second_path_note]', '4G cũng không mở được Main');
   await page.check('#activateForm [name=confirmed]');
+  await page.locator('#activateBox').screenshot({ path: `${OUT}/01b-activate-second-path.png` });
   await page.click('#activateForm button[type=submit]');
   await page.waitForFunction(() => document.getElementById('toast').textContent.includes('Sai PIN'));
   check('wrong PIN refused with a clear message', true);

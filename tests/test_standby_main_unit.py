@@ -168,3 +168,22 @@ def test_apply_classifies_business_refusal_vs_infrastructure(monkeypatch):
     assert calls[-1]['device_uuid'] == 'STANDBY:n1' and calls[-1]['occurred_at'].isoformat().startswith('2026-12-03T08:00')
     state, reason, _, _ = repo._apply_one(None, _row(), 'quanly', ['QC_HOLD_NOW'])
     assert (state, reason) == ('REJECTED_ON_APPLY', 'QC_HOLD')                                 # QC re-checked first
+
+
+@pytest.mark.parametrize('probe,flag', [
+    ({'second_path': {'path': 'PHONE_4G', 'note': 'x'}}, ''),
+    ({'second_path': {'path': 'OTHER_DEVICE'}}, ''),
+    ({'second_path': {'path': 'ADMIN_CONFIRMED'}}, ''),
+    ({'second_path': {'path': 'NOT_REQUIRED_BY_CONFIG'}}, 'SECOND_PATH_UNVERIFIED'),
+    ({'second_path': {'path': 'phone_4g'}}, 'SECOND_PATH_UNVERIFIED'),     # the node upper-cases; Main is exact
+    ({'reachable': False}, 'SECOND_PATH_UNVERIFIED'),                      # older node: no record at all
+    ({'second_path': 'PHONE_4G'}, 'SECOND_PATH_UNVERIFIED'),               # malformed: never crashes the import
+    ('not-a-dict', 'SECOND_PATH_UNVERIFIED'),
+    (None, 'SECOND_PATH_UNVERIFIED'),
+])
+def test_f5_second_path_flag_fails_closed(probe, flag):
+    from mesflow.db.repositories import standby as sb
+    assert sb.StandbyRepository._second_path({'activation': {'main_probe': probe}}) == flag
+    assert sb.StandbyRepository._second_path({}) == 'SECOND_PATH_UNVERIFIED'
+    assert sb.StandbyRepository._second_path({'activation': 'x'}) == 'SECOND_PATH_UNVERIFIED'
+    assert 'SECOND_PATH_UNVERIFIED' not in sb.HARD_REASONS          # reviewable with a note, not discard-only

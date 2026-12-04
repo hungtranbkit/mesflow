@@ -52,6 +52,9 @@ TERMINAL = ('APPLIED', 'DISCARDED', 'LOCAL_REJECTED')
 HARD_REASONS = ('FENCED', 'STATION_UNKNOWN', 'ACTIVATOR_INVALID', 'ACTIVATOR_REVOKED', 'ACTIVATION_MISMATCH',
                 'ACTIVATION_MISSING')
 DUP_LOOKBACK = timedelta(minutes=30)
+# F5 (contracts v1.2): how the activator checked Main from a second path. Anything else (an older
+# node, or a node with the check configured off) is flagged for review: fail closed, never silent.
+SECOND_PATHS = ('PHONE_4G', 'OTHER_DEVICE', 'ADMIN_CONFIRMED')
 
 
 class FourEyesError(PermissionError):
@@ -309,6 +312,14 @@ class StandbyRepository:
         same = all((row[k] == f[k]) if k != 'activated_at' else abs((row[k] - f[k]).total_seconds()) < 0.001 for k in f)
         return '' if same else 'ACTIVATION_MISMATCH'
 
+    @staticmethod
+    def _second_path(item: dict) -> str:
+        act = item.get('activation') if isinstance(item.get('activation'), dict) else {}
+        probe = act.get('main_probe') if isinstance(act.get('main_probe'), dict) else {}
+        sp = probe.get('second_path')
+        path = sp.get('path') if isinstance(sp, dict) else None
+        return '' if path in SECOND_PATHS else 'SECOND_PATH_UNVERIFIED'
+
     def _live_checks(self, node_id: str, item: dict, batch_ids: set[str] = frozenset(), cur=None) -> list[str]:
         """Conditions re-read from Main NOW (preview and apply). Read-only."""
         q1 = (lambda sql, p: (cur.execute(sql, p), cur.fetchone())[1]) if cur is not None else fetch_one
@@ -379,7 +390,7 @@ class StandbyRepository:
             else:
                 if item.get('local_status') != 'CONFIRMED_LOCAL':
                     review.append('PROVISIONAL:' + ','.join(item.get('reasons') or []))
-                for code in (self._fence(item, node_id, station), self._activator_ok(item)):
+                for code in (self._fence(item, node_id, station), self._activator_ok(item), self._second_path(item)):
                     if code:
                         review.append(code)
                 # START_NOT_APPLIED is an ordering dependency, not a conflict: only checked at decision time.

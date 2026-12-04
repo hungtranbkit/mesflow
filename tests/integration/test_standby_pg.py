@@ -121,7 +121,8 @@ def item(n, kind='START', seq=None, status='CONFIRMED_LOCAL', reasons=(), sessio
         'epoch': n['epoch'] if epoch is None else epoch,
         'activation': {'id': 1, 'activated_by': activated_by, 'role': 'admin',
                        'activated_at': n.setdefault('activated_at', (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()),
-                       'ownership': ownership, 'mode': 'CONFIRMED', 'snapshot_version': 1, 'main_probe': {'reachable': False}},
+                       'ownership': ownership, 'mode': 'CONFIRMED', 'snapshot_version': 1,
+                       'main_probe': {'reachable': False, 'second_path': {'path': 'PHONE_4G', 'note': '4G also down'}}},
         'event_type': kind, 'session_key': session_key or ('LS:' + eid if kind == 'START' else ''),
         'employee_id': n['employee_id'], 'operation_id': n['operation_id'],
         'good_qty': 0, 'defect_qty': 0, 'rework_qty': 0, 'source': 'USB_HID',
@@ -282,6 +283,22 @@ def test_flags_need_a_note_hard_conflicts_discard_only(node, db, people, sapi):
     assert sessions(db, node['employee_id'])[0]['status'] == 'OPEN'           # fenced FINISH never applied
     assert db.execute('SELECT decided_by, decision_note FROM standby_import_events WHERE event_id=%s',
                       (late['event_id'],)).fetchone()['decided_by'] == people['names']['manager']
+
+
+def test_f5_activation_without_second_path_is_flagged_and_needs_a_note(node, db, people):
+    """Defence in depth for F5: an activation that did not record a second-path check (old node,
+    or require_second_path=false) is staged with SECOND_PATH_UNVERIFIED; applying it needs a note."""
+    ev = item(node)
+    ev['activation']['main_probe'] = {'reachable': False}
+    odd = item(node)
+    odd['activation']['main_probe'] = {'reachable': False, 'second_path': {'path': 'NOT_REQUIRED_BY_CONFIG'}}
+    res = send(node, ev, odd)
+    assert res[ev['event_id']]['review'] == ['SECOND_PATH_UNVERIFIED']
+    assert res[odd['event_id']]['review'] == ['SECOND_PATH_UNVERIFIED']
+    mgr = people['manager']
+    assert decide(mgr, node, 'apply', ev).status_code == 400              # flagged: note required
+    r = decide(mgr, node, 'apply', ev, note='IT confirmed the Main outage by phone at 08:12')
+    assert r.status_code == 200 and r.json()['results'][0]['state'] == 'APPLIED', r.text
 
 
 def test_lost_ack_web_start_is_flagged_rejected_on_apply_then_discarded(node, db, api, people):
