@@ -1,0 +1,29 @@
+# DEV ONLY - user-level Local Standby on the kiosk laptop (synthetic DEV Main; never production).
+# Boot: starts with the user manager, which linger (already enabled for this account) starts at boot
+# without a login. Loopback only (bind_host 127.0.0.1 in config.json). It needs no network to start:
+# Main is reached later by the read-only snapshot poll; Main loss never switches mode.
+[Unit]
+Description=MESFlow Local Standby DEV acceptance (user-level, synthetic DEV Main only; not production)
+# Never give up: bounded backoff below instead of the default start limit (5 starts / 10 s -> failed).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=MESFLOW_STANDBY_CONFIG=%h/mesflow-standby-devtest/etc/config.json
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=%h/mesflow-standby-devtest/current
+WorkingDirectory=%h/mesflow-standby-devtest/current
+# Every (re)start re-checks the release against its SHA256SUMS and the config; a failure is logged
+# clearly and retried with backoff (it never serves from a tampered/missing release).
+ExecStartPre=/usr/bin/python3 -m mesflow_standby verify
+ExecStart=/usr/bin/python3 -m mesflow_standby serve
+Restart=always
+RestartSec=3
+RestartSteps=5
+RestartMaxDelaySec=60
+TimeoutStopSec=20
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target
