@@ -19,6 +19,7 @@
 | SB-P0-09 | **Nghiệm thu trên laptop Web Kiosk thật** (cài gói, systemd, mask sleep, đo pin, camera thật, máy quét USB thật, Firefox kiosk loopback) | SB-P0-08 + **go của owner + quyền truy cập laptop** | BLOCKED | chưa có truy cập/go; không cài lên laptop trong task này |
 | SB-P0-11 | Rev.2: staging-first (cả `CONFIRMED_LOCAL`), bốn mắt (F1), RETRY/REJECTED_ON_APPLY hành động được (F2), DRAINING/FROZEN + mốc đóng băng (L06), `UNKNOWN_PRIOR_OUTCOME` (L07), EFBIG (F4), console admin tối thiểu, audit append-only | QA #82 + quyết định admin | DONE | `TEST-MATRIX.md` mục Rev.2; QA rebind 8/8 e2e + 12/12 laptop |
 | SB-P0-12 | F5 mức 1: `second_path` bắt buộc khi bật, fail-closed mặc định; tích hợp `main` sau #73 merge (`e25f3cb`); release `71.0.0.401` + manifest | admin 2026-12-04 | DONE | node `test_f5_*`; E2E; `docs/operations/RELEASE_LOCAL_STANDBY_20261204.md` |
+| SB-P0-13 | QA §13 final: I7 downgrade guard + archive/restore, I8 rollback tường minh, I9 node suite vào CI + timeout 60, I5 DEV strict auth + smoke, F5 boolean chặt | QA #82 comment 7399522808 | DONE | TEST-MATRIX § 2026-12-04 (b) |
 | SB-P0-10 | Deploy Main có cờ OFF (rồi bật ở PROD-TEST) theo digest; preflight read-only | review PR + go owner (#73 đã merge `e25f3cb`) | BLOCKED | không deploy production; DEV cô lập: xem TEST-MATRIX |
 
 ## P1

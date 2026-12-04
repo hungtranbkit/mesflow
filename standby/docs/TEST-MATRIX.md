@@ -1,4 +1,4 @@
-# Test matrix and evidence (DEV, 2026-12-04: integration + F5; rev.2 tables below)
+# Test matrix and evidence (DEV, 2026-12-04: QA §13 fixes, integration + F5; rev.2 tables below)
 
 Rev.2 = staging-first + four-eyes + drain/freeze (ADR-002 rev.2). Figures in the first table are from the rev.2 run; the rev.1 numbers they replace are not repeated.
 
@@ -6,6 +6,26 @@ Rev.2 = staging-first + four-eyes + drain/freeze (ADR-002 rev.2). Figures in the
 - **Machine:** the Dell build/QA host, so latency figures are indicative for the laptop (SB-P0-09).
 - **Main:** the branch image (71.0.0.400 + `0064_local_standby`) on throwaway containers (`packaging/dev-main-stack.sh`), with a per-run signing seed. The flag is ON on one API; the second API on the same DB keeps the production defaults: flag unset, token enforcement, no legacy autobind.
 - **CI** (`compose.test.yml`): the flag is ON only on `mesflow-test-api-standby`. `mesflow-test-api` and `-strict` keep the real default (404).
+
+## 2026-12-04 (b): QA §13 final findings fixed (I7, I8, I9, I5, F5 nit), code at `120a8a3`
+Dell, synthetic data only. Logs and screenshots: `/home/dell/workspace/task-artifacts/standby-20261204b/` (Dell host, not in git, no secrets).
+
+| Suite | Result |
+| --- | --- |
+| Full `run-all.sh` on test image `120a8a3` vs a CI-mirror stack (compose hostnames, no internal token) | node gate **72 passed, 0 skipped**; unit **550**; static **1230**; behaviour PG **45**; integration PG **767** (incl. 6 new guard tests); "All suites passed" |
+| I7 `tests/integration/test_standby_migration_guard_pg.py` | **6/6**: empty downgrade exact; non-empty REFUSES with version, rows, tables and audit trigger unchanged; a writer's lock makes the downgrade fail on `lock_timeout` (no drop under it); `archive` moves + verifies + re-upgrade + `restore-standby-archive.sql` restores the same rows (second restore refuses); pg_dump/pg_restore keeps rows and the guard still refuses; a pre-0064 migration tree cannot upgrade a 0064 DB. Against the **old** migration (`6947be4`): **3 failed** (refusal, archive, backup), as expected |
+| QA #82 harness `qa/standby-fix-5a092f2` @ `9712694` (unmodified) | **33 passed, 20 skipped** (BOUND ELSEWHERE): laptop L01–L12, e2e 5, regress r1–r10, migration order, contract |
+| Hosted CI job `standby-node` (new, parallel) on `120a8a3` | success |
+| DEV acceptance `e2e/dev_acceptance.py` vs `sbdev401` | **13/13**: both APIs ready `71.0.0.401`/`0064_local_standby`; image revision label = `120a8a382cc00e5d77292823188a44dfa19a8ccd` (image `sha256:35e51701…0b0980`); published on `127.0.0.1` only; strict env (no auto-login/legacy flags); `test-auto-login` 403 on both; flag OFF: 23/23 standby routes 404; flag ON: node routes 401 without token, admin routes 401 without session |
+| E2E drill vs strict `sbdev401` | **49/49**: Main outage → local capture → staging → batch applied by manager 1 → drain/freeze → handback approved by **manager 2**; `four_eyes.distinct_real_accounts` (activator ≠ applier ≠ handback approver, all password logins). Rollback: plain downgrade **refused** (rows kept) → verified dump (8 tables) → `archive` downgrade → outbox kept PENDING 125 → re-upgrade → archive **restored with identical rows** |
+| Browser: console 10/10 (strict DEV), kiosk 19/19 | pass |
+| Package in Ubuntu 24.04 systemd container (`mesflow-standby-0.1.0-dev-120a8a382c.tar.gz`, sha256 `7ebe2a17…3bb2c`, reproducible) | **22/22**, incl. I8: rollback target recorded at install; rollback → `49b7232`; second rollback **refused** (no roll-forward); explicit `--rollback <name>`; target with older journal schema **refused**; path-like names refused |
+
+**DEV requalification (`sbdev401`, strict auth):**
+- `pg_dump` taken first: `dev-backup/sbdev401-before-120a8a3.dump`, sha256 `d780b663…6d7f`, 78 table-data entries.
+- App containers swapped to `120a8a3`, DB kept. Ledger identical before and after the swap.
+- After the drill, every earlier row is still there: 129 earlier events + the new run, nodes 3 → 4, audit 13 → 24.
+- **Finding:** the earlier drill runs (`531b04f`, `6947be4`) used the old unguarded downgrade, which dropped the standby rows of previous DEV runs. That is exactly I7. Those rows survive in `standby-20261204/dev-backup/sbdev401-before-6947be4.dump`.
 
 ## Integration 2026-12-04: `main` after #73 merge + F5, release `71.0.0.401`
 `origin/main` (`e25f3cb`, #73 merged) merged into this branch with no conflicts. Main app code at the merge = the QA-reviewed `49b7232` (no content change). New since then: F5 (node fail closed + Main review flag), version `71.0.0.401`, release manifest, docs. All runs on Dell, synthetic data, image and node at **`6947be4`** unless noted. Logs: `/home/dell/workspace/task-artifacts/standby-20261204/` (Dell host, not in git).

@@ -1,6 +1,13 @@
 # MESFlow project snapshot — 2026-12-04
 
 ## Current handoff — Local Standby (ADR-002 rev.2 + F5), PR #83 integrated with main after #73 merge; release 71.0.0.401; NOT merged, NOT deployed to production (2026-12-04)
+- **2026-12-04 (b), QA §13 final (#83 comment 7399522808) fixed (task dt_18c599edc50f4b1c):**
+  - **I7:** `0064.downgrade` locks the 8 tables and REFUSES if any row exists; empty → drop. `MESFLOW_STANDBY_DOWNGRADE=archive` moves to `standby_archive_<UTC>` (verified); `standby/packaging/restore-standby-archive.sql` restores. Preferred rollback = keep 0064 + flag OFF; the `.400` image cannot boot on a 0064 DB. Tests: `tests/integration/test_standby_migration_guard_pg.py`.
+  - **I9:** `scripts/test/standby-node-tests.sh` (no skips allowed) runs in `run-all.sh` and as parallel CI job `standby-node`; full job timeout 60 min.
+  - **I8:** `install-dev.sh` records `.rollback-target`, one-shot, explicit `--rollback <name>`, journal schema check.
+  - **I5:** `dev-main-stack.sh` strict auth by default (`LEGACY_DEV=1` for the old flags); `standby/e2e/dev_acceptance.py`; drill uses two distinct managers.
+  - **F5 nit:** node booleans strict, unknown value = config error.
+  - DEV `sbdev401` requalified at `120a8a3` (strict); backup `task-artifacts/standby-20261204b/dev-backup/`.
 - **2026-12-04 integration (task dt_f666f1f440ad4e0b):**
   - #73 merged to `main` as `e25f3cb` (2026-12-04 01:31Z). `origin/main` merged into the #83 branch with no conflicts; #73's head was already in the branch, so Main app code is identical to the QA-reviewed `49b7232`. One migration head: `0063 → 0064`.
   - **Version:** `71.0.0.401` (VERSION.txt, release.json, compose.yml); manifest `docs/operations/RELEASE_LOCAL_STANDBY_20261204.md` (rollback: downgrade to `0063` with the .401 image, then .400 by digest; back up `standby_*` first if the flag was ever ON).

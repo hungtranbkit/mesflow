@@ -47,7 +47,7 @@ This is a public repository. No hosts, IPs, Wi‑Fi names, device IDs or secrets
 
 ## Emergency activation on the node (loopback)
 - `POST /standby/v1/emergency/activate {station_code, username, pin, reason (>=5), second_path, second_path_note (>=3), partition_override?}`.
-- **F5, fail closed by default:** `second_path` must be `PHONE_4G`, `OTHER_DEVICE` or `ADMIN_CONFIRMED`; otherwise `409 SECOND_PATH_UNVERIFIED` and nothing is written. Only `require_second_path=false` in the node config (an owner decision) disables it.
+- **F5, fail closed by default:** `second_path` must be `PHONE_4G`, `OTHER_DEVICE` or `ADMIN_CONFIRMED`; otherwise `409 SECOND_PATH_UNVERIFIED` and nothing is written. Only `require_second_path=false` in the node config (an owner decision) disables it. Node config booleans are strict: only `1/true/yes` or `0/false/no` (JSON `true/false`); any other value (e.g. `on`) is a configuration error and the node does not start (fail closed).
 - The attestation is stored as `main_probe.second_path {path, note}` (or `{path: NOT_REQUIRED_BY_CONFIG}`) and reaches Main in every import item's `activation.main_probe`.
 
 ## Emergency lifecycle on the node (loopback)
@@ -120,6 +120,7 @@ This is a public repository. No hosts, IPs, Wi‑Fi names, device IDs or secrets
 - To re-enrol: create a new node with a new token, issue new grants, and have each activator change their PIN.
 
 ## Feature flag and rollback
+- **Migration 0064 downgrade is guarded** (QA I7): it locks the 8 tables, then refuses if any row exists. Empty tables are dropped. `MESFLOW_STANDBY_DOWNGRADE=archive` (after a verified dump) moves them to `standby_archive_<UTC>`; `packaging/restore-standby-archive.sql` restores them. Preferred rollback: keep 0064, flag OFF. See RUNBOOK RB-8.
 - `MESFLOW_STANDBY_ENABLED=1` turns on `/api/standby/v1/*`. Any other value gives 404. Production default: unset.
 - **Rollback:**
   1. Set the flag OFF.
