@@ -295,6 +295,11 @@
 - The worker and the current-role checker need TEST-only DB role/grant setup (`scripts/prepare-report-snapshot-reader-test.py`); nothing here changes the main app image's runtime path except the shared query in `db/repositories/analytics.py`.
 - Original TEST evidence (2026-10-10): `reports/ISSUE45_TEST_SNAPSHOT_PROOF.md`. 2026-12-04: `main` merged into the branch (only this file conflicted); not deployed anywhere new.
 
+## Handoff — Private operational ML anomaly adapter, PR #48 (2026-12-04 refresh)
+- `app/mesflow/ml_ops` is a separate opt-in worker + loopback read-only API; it is not imported by app startup, routes, compose or existing services, and is off by default. No frontend route; do not publish its endpoint.
+- Reads only approved CLOSED PRODUCTION sessions through a dedicated reader role (`scripts/ml-ops-reader.sql`); sends numeric matrices (no MES identifiers) to the ML Engine on 127.0.0.1:18788. Synthetic-only accuracy evidence: `docs/evidence/ml-ops-anomaly-hp-20261011.md`.
+- 2026-12-04: `main` merged into the branch (only this file conflicted); merged to `main` as `3e62c4a`; not deployed anywhere.
+
 ## Current source and runtime
 - Current application release source: PR #63 merge commit `fa8f54761b318e039e0900025bf874e92cabdb9c`, version `71.0.0.398`; feature commit `6a2c9f500d3b134063b75d6e20e6fabd203aee01`. Previous `.397` source `b50760964dbf247cf54aaf4e252a102a32b344a2` is retained as the rollback version. PR #50/#52 remain closed; no refs/history were deleted.
 - `https://mesflow.net` is served by the verified `PRODUCTION_TEST` target. It now reports healthy `71.0.0.398`, source `fa8f54761b31`, Alembic head `0059_operation_legacy_qr_ascii_alias_index`, image digest `sha256:4a4657076b5ccdc1015990490f4d57daee48fbf13ce0af13c8370ea6ee9fe785`. No separate `PRODUCTION` target was verified or deployed.
