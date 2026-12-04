@@ -99,10 +99,14 @@ LEDGER = {
 }
 
 
+NEEDS_NODE = {'standby_import_events', 'standby_activations', 'standby_handbacks'}
+
+
 @pytest.mark.parametrize('table', sorted(LEDGER))
 def test_i7_nonempty_ledger_downgrade_is_refused_and_preserves_everything(scratch, table):
     with psycopg.connect(scratch, autocommit=True) as c:
-        _node(c)
+        if table in NEEDS_NODE:                      # FK; audit/decisions are tested with NO other row
+            _node(c)
         LEDGER[table](c)
     before = _snapshot(scratch)
     assert before[0] == '0064_local_standby' and before[1] == STANDBY_TABLES and before[2][table] == 1
@@ -128,11 +132,11 @@ def test_i7_row_committed_during_downgrade_is_not_dropped(scratch):
     """Writer A inserts an audit row and holds its transaction open; the downgrade starts;
     A commits. A correct guard locks before counting (or fails on the lock), so it refuses;
     check-then-DROP would count 0, wait on the DROP lock, then destroy A's row."""
-    with psycopg.connect(scratch, autocommit=True) as c:
-        _node(c)
+    # No other row anywhere: the ONLY reason to refuse is the row committed during the downgrade.
+    assert not any(_snapshot(scratch)[2].values())
     writer = psycopg.connect(scratch, autocommit=False)
     try:
-        writer.execute("INSERT INTO standby_audit(actor,action,node_id) VALUES('qa-writer','RACE_ROW',%s)", (NODE,))
+        writer.execute("INSERT INTO standby_audit(actor,action) VALUES('qa-writer','RACE_ROW')")
         proc = subprocess.Popen(['alembic', 'downgrade', '0063_kiosk_device_details'], cwd=APP_DIR,
                                 env=dict(os.environ, DATABASE_URL=scratch), stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
@@ -151,3 +155,49 @@ def test_i7_row_committed_during_downgrade_is_not_dropped(scratch):
     v, present, counts, audit = _snapshot(scratch)
     assert proc.returncode != 0, f'downgrade succeeded although a ledger row was committed meanwhile: {v} {present}'
     assert present == STANDBY_TABLES and audit and audit[-1]['action'] == 'RACE_ROW', (v, present, audit)
+
+
+# --- explicit operator archive path (contract of 120a8a3: MESFLOW_STANDBY_DOWNGRADE=archive) -------
+
+def _archive_supported():
+    return 'MESFLOW_STANDBY_DOWNGRADE' in MIGRATION.read_text()
+
+
+def test_i7_unknown_downgrade_mode_is_refused(scratch):
+    if not _archive_supported():
+        pytest.fail('NOT_IMPLEMENTED: no explicit operator downgrade mode in 0064')
+    with psycopg.connect(scratch, autocommit=True) as c:
+        LEDGER['standby_audit'](c)
+    before = _snapshot(scratch)
+    r = subprocess.run(['alembic', 'downgrade', '0063_kiosk_device_details'], cwd=APP_DIR, capture_output=True,
+                       text=True, timeout=180, env=dict(os.environ, DATABASE_URL=scratch, MESFLOW_STANDBY_DOWNGRADE='drop'))
+    assert r.returncode != 0 and _snapshot(scratch) == before
+
+
+def test_i7_archive_mode_moves_every_row_and_allows_reupgrade(scratch):
+    if not _archive_supported():
+        pytest.fail('NOT_IMPLEMENTED: no explicit operator downgrade mode in 0064')
+    with psycopg.connect(scratch, autocommit=True) as c:
+        for t in ('standby_import_events', 'standby_audit', 'standby_decisions'):
+            if t in NEEDS_NODE:
+                _node(c)
+            LEDGER[t](c)
+    _, _, counts, audit = _snapshot(scratch)
+    r = subprocess.run(['alembic', 'downgrade', '0063_kiosk_device_details'], cwd=APP_DIR, capture_output=True,
+                       text=True, timeout=180, env=dict(os.environ, DATABASE_URL=scratch, MESFLOW_STANDBY_DOWNGRADE='archive'))
+    assert r.returncode == 0, r.stderr[-2000:]
+    v, present, _, _ = _snapshot(scratch)
+    assert v == '0063_kiosk_device_details' and present == set()
+    with psycopg.connect(scratch, autocommit=True, row_factory=dict_row) as c:
+        schemas = [x['nspname'] for x in c.execute("SELECT nspname FROM pg_namespace WHERE nspname LIKE 'standby_archive_%'")]
+        assert len(schemas) == 1, schemas
+        sch = schemas[0]
+        moved = {t: c.execute(f'SELECT count(*) n FROM {sch}.{t}').fetchone()['n'] for t in counts}
+        assert moved == counts, (counts, moved)
+        assert [dict(x) for x in c.execute(f'SELECT id, actor, action FROM {sch}.standby_audit ORDER BY id')] == audit
+        with pytest.raises(psycopg.Error):                       # archived audit stays append-only
+            c.execute(f'DELETE FROM {sch}.standby_audit')
+    r = _alembic('upgrade', '0064_local_standby', dsn=scratch)
+    assert r.returncode == 0, r.stderr[-2000:]
+    _, present, counts2, _ = _snapshot(scratch)
+    assert present == STANDBY_TABLES and not any(counts2.values())

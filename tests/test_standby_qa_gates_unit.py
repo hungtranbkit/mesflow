@@ -149,6 +149,7 @@ def test_i5_dev_stack_has_no_auto_login_and_loopback_ports(tmp_path):
         assert 'MESFLOW_TEST_AUTO_LOGIN=1' not in envs, \
             'DEV API grants admin via /api/auth/test-auto-login: four-eyes on DEV needs two real accounts'
         assert not any(e.startswith(('MESFLOW_LOCAL_AUTO_LOGIN=1', 'MESFLOW_INTERNAL_QA_AUTO_LOGIN=1')) for e in envs)
+        assert 'MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1' not in envs, 'default DEV stack serves tokenless legacy kiosk routes'
         pubs = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ('-p', '--publish')]
         assert all(p.startswith(('127.0.0.1:', '[::1]:')) for p in pubs), f'non-loopback publish: {pubs}'
 
