@@ -1,6 +1,16 @@
 # MESFlow project snapshot — 2026-12-04
 
-## Current handoff — Local Standby (ADR-002 rev.2 + F5), #73/#83/#82 MERGED; final main `8fbc63a`; release 71.0.0.401; DEV final artifact recorded; laptop bench SB-P0-09 physical BLOCKED (simulated PASS); NOT deployed to production
+## Current handoff — Local Standby (ADR-002 rev.2 + F5), #73/#83/#82 MERGED; final main `8fbc63a`; release 71.0.0.401; DEV final artifact recorded; laptop: audited 8fbc63a package INSTALLED user-level on the real kiosk laptop + DEV acceptance PASS (official root install pending owner); NOT deployed to production
+- **Kiosk laptop install, 2026-12-04 (task dt_5e163a9b294d4784, owner: "cài đi"):** details in `standby/docs/BENCH-SB-P0-09-20261204.md` §5.
+  - **What is installed:** the audited package `b277f71d` (`8fbc63a`) at **user level** under the kiosk account: `~/mesflow-standby-devtest/`, unit `mesflow-standby-devtest.service` (enabled, active), URL `http://127.0.0.1:8765/`, loopback only.
+  - **DEV Main:** dedicated `sbkiosk` on Dell (127.0.0.1:18421, final image). The laptop reaches it through Dell user unit `sbkiosk-route.service` (ssh -R, started, not enabled). The `sbkiosk` containers have no restart policy.
+  - **Acceptance on the laptop:** 19/19 + 23/23. Covered: install/health/UI, NORMAL no writes, test-Main outage, F5, synthetic QR rules, p95 15.6 / p99 20.7 ms, kill -9 mid-burst with 0 ACK lost, browser 4/4, drain/freeze/staging/four eyes (activator ≠ manager A ≠ manager B)/handback → NORMAL. Evidence: Dell `task-artifacts/standby-20261204f/`.
+  - **Not done:**
+    - Official root/systemd install: the permission policy refused sudo with the stored password; the owner command is in §5.
+    - Real scanner: needs an on-site window, because its input goes to the live kiosk Firefox.
+    - Camera: N/A (none fitted).
+    - Reboot, power and unplug tests.
+  - Untouched: production kiosk Firefox, the other lane's units, ESP, sudo/linger, production Main.
 - **SB-P0-09 laptop bench, 2026-12-04 (task dt_3af1493e5de34613), branch `agent/claude/standby-laptop-bench-20261204` (stacked on #84):** report `standby/docs/BENCH-SB-P0-09-20261204.md`.
   - **Real laptop: read-only preflight only, nothing installed.** Reached over the existing tailnet SSH key; no password and no sudo used. Host details went to the owner, not into Git.
     - It is **serving production**: Firefox kiosk on the prod URL, ESP attached, another lane's shadow/prod-candidate stack with a failover-watch timer, and a `pg_restore` running.
