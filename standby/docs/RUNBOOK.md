@@ -142,3 +142,26 @@
   - **Không** có re-import tự động hay âm thầm nào. Đây là lý do downgrade từ chối khi còn dữ liệu.
   - Đã diễn tập: rollback schema khi event còn `PENDING` (chưa import) giữ đủ 125/125 và import lại sau khi nâng cấp.
 - **Tắt hẳn tính năng:** cờ OFF. Node chỉ còn thấy snapshot cũ dần tới hết hạn và tự từ chối kích hoạt khi hết hạn cứng.
+
+## RB-9 Bench DEV user-level: tự khởi động và tự nối lại (chỉ DEV, không production)
+Áp dụng cho bản cài user-level trên laptop kiosk (`~/mesflow-standby-devtest`) và Main DEV tổng hợp `sbkiosk` trên Dell. File nằm ở `standby/packaging/devtest/`.
+- **Thứ tự khởi động (không cần đăng nhập, cả hai máy đã có linger; script chỉ đọc linger, không đổi):**
+  1. Dell: Docker (system, enabled) dựng lại `sbkiosk-pg/api/strict` nhờ `--restart unless-stopped`; API gọi Postgres bằng **tên** trên mạng riêng `sbkiosk-net` (không phụ thuộc IP bridge).
+  2. Dell: user unit `sbkiosk-route.service` mở `ssh -R 127.0.0.1:18421` sang laptop. Lỗi thì thử lại 5 s, tăng dần tới 120 s, không bao giờ bỏ cuộc.
+  3. Laptop: user unit `mesflow-standby-devtest.service` chạy `verify` rồi `serve` trên 127.0.0.1:8765. **Không cần mạng**: Main chỉ được đọc qua lượt poll snapshot (5 phút/lần).
+  Các bước độc lập nhau, khởi động theo thứ tự nào cũng được.
+- **Giám sát:**
+  - `mesflow-standby-devtest-health.timer` (laptop, mỗi phút): node treo 3 lần liền thì chỉ restart **unit của chính nó** (tối đa 1 lần/5 phút). Mất Main chỉ được **ghi log** (`MAIN_UNREACHABLE`), không bao giờ kích hoạt khẩn cấp.
+  - `sbkiosk-route-check.timer` (Dell, mỗi 2 phút): Main DEV sẵn sàng tại chỗ mà đầu laptop không trả lời 2 lần liền thì restart **route**. Main bị dừng có chủ ý thì `HOLD` (không restart, không bật container).
+- **Xem trạng thái:**
+  - Laptop: `systemctl --user status mesflow-standby-devtest`, `journalctl --user -u mesflow-standby-devtest-health -n 5 -o cat`.
+  - Dell: `systemctl --user status sbkiosk-route`, `journalctl --user -u sbkiosk-route-check -n 5 -o cat`, `packaging/devtest/sbkiosk-persist.sh status`.
+- **Khẩn cấp vẫn chỉ do người bấm** (tổ trưởng + PIN + đường thứ hai, RB-2). Ở chế độ thường node từ chối mọi ghi (409 `STANDBY_NOT_ACTIVE`).
+- **Cài / cài lại:**
+  - Laptop: `bash setup-user-units.sh laptop`.
+  - Dell: `bash setup-user-units.sh dell` và `bash sbkiosk-persist.sh apply`.
+  Cả hai idempotent, không cần root.
+- **Gỡ / quay lại như trước** (journal, config, release và dữ liệu Main DEV giữ nguyên):
+  - `bash setup-user-units.sh laptop --uninstall`. Unit node cũ (`Restart=on-failure`) được lưu ở `~/mesflow-standby-install/devtest/unit-before.service`.
+  - `bash setup-user-units.sh dell --uninstall`.
+  - `docker update --restart no sbkiosk-pg sbkiosk-api sbkiosk-strict` (bỏ tự khởi động container).

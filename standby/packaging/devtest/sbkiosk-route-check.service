@@ -1,0 +1,11 @@
+# DEV ONLY (Dell). End-to-end check of the private route; restarts only sbkiosk-route, and only when
+# the DEV Main is ready locally and the laptop is reachable (see devtest_check.py). Never starts containers.
+[Unit]
+Description=DEV ONLY: end-to-end check of sbkiosk-route (restart own route only)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/lib/mesflow-standby-devtest/devtest_check.py route --unit sbkiosk-route --host kiosk --main-port 18421 --fail-threshold 2
+TimeoutStartSec=90
+NoNewPrivileges=true
+UMask=0077

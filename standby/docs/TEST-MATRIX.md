@@ -126,6 +126,7 @@ Dell, synthetic data only. Logs and screenshots: `/home/dell/workspace/task-arti
 | 16 | DB failure and Main crash | E2E: DB paused → probe not ready; API stopped → activation |
 | 17 | 72 h capacity | 86,400 events (10 stations × 120/h × 72 h), all CONFIRMED_LOCAL. p50 **1.32 ms**, p99 **44.9 ms**; last hour p50 1.14 / p99 8.5 ms. DB **88 MB**, chain verify **7.6 s**, backup **2.0 s**. One **5.6 s** max outlier while a parallel Docker test run hit the same disk. |
 | 18 | Systemd service | hardened unit, `ExecStartPre` verify, SIGTERM clean stop (test; was a deadlock, fixed) |
+| 19 | DEV self-start / recovery (real laptop + Dell, user units) | node kill -9 2.6 s, node hang → health-timer restart 177 s, route kill -9 5.1 s, route hang → route-check restart 203 s, Main stopped → NORMAL + 409 + HOLD + no auto-start, PG/API crash → restart policy; journal unchanged (BENCH §6; `tests/test_devtest_check.py`). Reboot not physically tested |
 
 ## Not verified (honest gaps)
 - Real laptop (Ubuntu 26.04, i3-7100U, SATA SSD): install, battery runtime, Firefox snap kiosk on loopback, real camera and real USB scanner. Needs the owner's go and access (SB-P0-09).
@@ -134,3 +135,4 @@ Dell, synthetic data only. Logs and screenshots: `/home/dell/workspace/task-arti
 - Main import/apply throughput at 72 h scale: E2E measured 125 events, one batch of 122 applied (SB-P1-08).
 - Unmodified QA #82 e2e expects rev.1 semantics; QA must rebind (diff shared on #82) before its CI is green on rev.2.
 - Chain verify grows linearly: 7.6 s at 86k events, run at start (twice: `ExecStartPre` + open). Acceptable for MVP; checkpointed verification is a P1 option.
+- DEV bench reboot / power loss / Docker daemon restart: not physically tested; boot relies on existing linger + `unless-stopped` (BENCH §6).
