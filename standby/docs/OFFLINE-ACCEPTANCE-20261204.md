@@ -22,7 +22,7 @@ localhost Local Standby, and sync later?
 
 | Item | Value |
 |---|---|
-| Node | Real laptop `kiosk1-PC-VKL24XZG3`. User unit `mesflow-standby-devtest` on 127.0.0.1:8765. Package `0.1.0-dev-8fbc63a64a` (main 8fbc63a), manifest verified. |
+| Node | The real production Web Kiosk laptop (hostname with the owner, not in Git). User unit `mesflow-standby-devtest` on 127.0.0.1:8765. Package `0.1.0-dev-8fbc63a64a` (main 8fbc63a), manifest verified. |
 | Main | Synthetic DEV Main `sbkiosk` on Dell, version 71.0.0.401. Reached only through the private SSH reverse route on laptop 127.0.0.1:18421. |
 | Accounts | Synthetic. Activator `ksb_sup_kd4cec` (supervisor). Approvers `ksb_mgr_a_kd4cec` and `ksb_mgr_b_kd4cec` (managers). Station `KSB-KD4CEC`. |
 | Browser | Headless Firefox 159 (snap) with a **dedicated throwaway profile**, driven over WebDriver by `standby/e2e/kiosk_offline/ffdrive.py` (stdlib only). |
@@ -44,7 +44,7 @@ Legend:
 
 | # | Scenario | Result | Evidence |
 |---|---|---|---|
-| 1 | Scanner input path inventory (read-only) | **FINDING** | The only scanner is the ESP32 `28:84:85:85:75:10`. It sits on the laptop's USB for power and a CDC console (`ttyACM0`, root:dialout; kiosk1 is not in dialout) and is a Wi-Fi client at 10.42.0.42 on the laptop's hotspot. The only USB HID devices are a SIGMACHIP keyboard (boot keyboard 1c4f:0002) and a mouse. There is no HID barcode scanner and no camera. |
+| 1 | Scanner input path inventory (read-only) | **FINDING** | The only scanner is the station's ESP32 (device ID with the owner, not in Git). It sits on the laptop's USB for power and a CDC console (`ttyACM0`, root:dialout; the kiosk account is not in dialout) and is a Wi-Fi client on the laptop's hotspot. The only USB HID devices are a SIGMACHIP keyboard (boot keyboard 1c4f:0002) and a mouse. There is no HID barcode scanner and no camera. |
 | 2 | Production Web Kiosk dependencies | **FINDING** | Firefox `--kiosk https://mesflow.net/kiosk`. All assets and `/api/kiosk-web/*` live on Main, with no service worker. After 3 failed checks (about 30 s) `/opt/mesflow-kiosk/supervisor.sh` replaces it with `file://…/waiting.html`, which has no path to the standby. |
 | 3 | Local UI fully local | **PASS** | CSP is `default-src 'self'`. Every page request was a loopback URL: `/`, `kiosk.css`, `kiosk.js`, `vendor/jsqr-1.4.0.js`, `/standby/v1/status`, `/standby/v1/sessions` and `favicon.ico`, all on `127.0.0.1:8765`. |
 | 4 | Same QR flows | **PASS, with a UX difference** | Employee `WF|EMP|…` or employee number, then operation `WF|OP|…`/`WF|OPID|…`, gives START. The local FINISH is chosen from the "Phiên đang mở" list with quantities; production re-scans the employee instead. |
@@ -174,7 +174,7 @@ Do not use the production ESP or its scanner for this.
 
 The GM65 sits behind the ESP32 UART. The ESP32 posts to Main over Wi-Fi, and the standby binds loopback only. Bridging them needs one of:
 - (a) a USB HID scanner on the laptop: no code, recommended for now;
-- (b) firmware fallback to a hotspot-only standby listener (10.42.0.1) with a device token and TLS/ACL: backlog SB-P1-02 (LAN bind), not implemented;
+- (b) firmware fallback to a hotspot-only standby listener (the laptop's hotspot address) with a device token and TLS/ACL: backlog SB-P1-02 (LAN bind), not implemented;
 - (c) a serial bridge on `ttyACM0`: needs root/dialout and firmware that echoes scans.
 
 Do not build (b) or (c) without an ADR. They widen the attack surface.

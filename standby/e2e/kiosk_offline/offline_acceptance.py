@@ -23,7 +23,7 @@ acc = json.loads((ST / 'kiosk-acc.json').read_text())
 ADMIN_PW = (ST / 'admin.pw').read_text().strip()
 OUT = Path(sys.argv[1]); OUT.mkdir(parents=True, exist_ok=True)
 RD = '~/mesflow-standby-devtest/acc-20261204h'
-DB = '/home/kiosk1/mesflow-standby-devtest/data/standby.sqlite3'
+DB = '~/mesflow-standby-devtest/data/standby.sqlite3'   # expanded on the laptop
 STN, NODE = acc['station'], acc['node']
 sup, mga_u, mgb_u = acc['sup'], acc['mgr_a'], acc['mgr_b']
 emp = lambda i: acc['emp_prefix'] + str(i)
@@ -84,7 +84,7 @@ def psql(sql):
 
 
 def sq(sql):
-    t = k(f"python3 -c {shlex.quote(f'import sqlite3,json;c=sqlite3.connect(\"file:{DB}?mode=ro\",uri=True);print(json.dumps(c.execute({sql!r}).fetchall()))')}").stdout
+    t = k(f"python3 -c {shlex.quote(f'import os,sqlite3,json;c=sqlite3.connect(\"file:\"+os.path.expanduser(\"{DB}\")+\"?mode=ro\",uri=True);print(json.dumps(c.execute({sql!r}).fetchall()))')}").stdout
     return json.loads(t or '[]')
 
 
@@ -147,7 +147,7 @@ ExecStart=/bin/sh -c 'exec /usr/bin/strace -f -qq -tt -e trace=connect,sendto,se
 DROPIN_DIR = f'~/.config/systemd/user/{UNIT}.service.d'
 
 # =============================================================== P0 baseline (online)
-prod_ff = k("pgrep -u kiosk1 -f 'firefox.*mesflow-kiosk-profile' | head -1; ip neigh show dev wlp5s0 | head -1").stdout.split('\n')
+prod_ff = k("pgrep -u \"$(id -un)\" -f 'firefox.*mesflow-kiosk-profile' | head -1; ip neigh show dev wlp5s0 | head -1").stdout.split('\n')
 note('baseline.production_untouched_markers', firefox_kiosk_pid=prod_ff[0], esp_neigh=prod_ff[1] if len(prod_ff) > 1 else '')
 s0 = status()
 log('p0.node_normal_journal_ok', not s0['stations'] and not s0['journal']['read_only_reason'], journal=jsum(s0))
@@ -473,7 +473,7 @@ icF = sq('PRAGMA integrity_check'); vF = k('cd ~/mesflow-standby-devtest/current
                                            'PYTHONPATH=. python3 -m mesflow_standby verify >/dev/null; echo rc=$?').stdout.strip()
 log('p6.final_integrity_and_verify', icF == [['ok']] and vF == 'rc=0', integrity=icF, verify=vF, journal=jsum(sF), journal_before_test=J_PRE,
     journal_offline_end=J_OFF)
-prod2 = k("pgrep -u kiosk1 -f 'firefox.*mesflow-kiosk-profile' | head -1; ip neigh show dev wlp5s0 | head -1").stdout.split('\n')
+prod2 = k("pgrep -u \"$(id -un)\" -f 'firefox.*mesflow-kiosk-profile' | head -1; ip neigh show dev wlp5s0 | head -1").stdout.split('\n')
 log('p6.production_firefox_and_esp_undisturbed', prod2[0] == prod_ff[0], firefox_kiosk_pid=prod2[0], esp=prod2[1] if len(prod2) > 1 else '')
 (OUT / 'offline-acceptance.json').write_text(json.dumps(R, ensure_ascii=False, indent=1))
 checks = [r for r in R if r['ok'] is not None]
