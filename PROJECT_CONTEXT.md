@@ -1,7 +1,52 @@
 # MESFlow project snapshot — 2026-12-03
 
-
-
+## Current handoff — Local Standby (ADR-002 rev.2: staging-first + four-eyes), draft PR #83, NOT merged or deployed (2026-12-03)
+- **Decisions:**
+  - **Admin, PR #79 comment 7376175389:** Normal Main-first + manual Local Standby/Emergency on the Web Kiosk laptop. Normal kiosk writes stay on Main; the standby caches a signed snapshot (read-only) and never relays.
+  - **Rev.2, after independent QA #82 (comment 7379538287):** EVERY emergency event, including `CONFIRMED_LOCAL`, is imported into Main **staging** only and is never auto-applied. A second authorised person applies or discards a previewed manifest.
+- **Branch:** `agent/claude/local-standby-mvp-20261203`, stacked on #73 (head `6262423` is an ancestor; 0063 identical). Merge #73 first.
+- **Node** (`standby/`, imports nothing from `mesflow`, not in the prod image):
+  - **Journal:** SQLite WAL FULL, ACK after COMMIT, hash chain, fail closed. EFBIG/`SQLITE_IOERR_WRITE` now count as `DISK_FULL_READONLY`. Schema v2 adds drain/freeze columns, migrated in place on open.
+  - **Station lifecycle:**
+    - ACTIVE → DRAINING (PIN; START refused `DRAINING_NO_NEW_START`) → FROZEN.
+    - The high-water mark (seq + row hash) is set in the same transaction as the FINISH that closes the last open session, or by a forced freeze that records `carried_over`.
+    - Then → HANDBACK_REQUESTED (only from FROZEN) → CLOSED (only with a Main-signed receipt matching the mark). A rejected handback goes back to FROZEN.
+  - **`UNKNOWN_PRIOR_OUTCOME`:** an advisory flag on a START within `unknown_prior_window_s` (900 s) of activation, or when the operator sets `prior_unknown`.
+  - **Honest labels:** the UI never says "success"; the node learns APPLIED/DISCARDED from Main's `GET /ledger`.
+- **Main:**
+  - **Code:** `db/repositories/standby.py`, `web/standby.py`, console `web/standby_console/` (served at `/api/standby/v1/admin/console`, outside `/static`, so 404 while the flag is OFF).
+  - **Migration `0064_local_standby`:** additive, 8 tables (nodes, grants, activators, activations, import_events = staging, decisions, handbacks, audit). The audit is append-only by trigger, and `standby_activations` FK uses `ON DELETE CASCADE`.
+  - **Import** writes only staging, with `review_reasons`.
+  - **`decide`:**
+    - Only admin/manager, and never the activator; violations raise `FourEyesError` (403).
+    - The manifest SHA-256 is re-checked under a per-station advisory lock.
+    - Apply goes through `WorkSessionRepository` with `request_id=EMG-<uuid>`, after re-checking QC.
+    - States: `APPLIED`, `REJECTED_ON_APPLY` (business) or `RETRY` (infrastructure). Both of the latter are actionable (retry/discard with a note).
+    - Idempotent per `decision_id`.
+  - **Handback** needs FROZEN, a contiguous ledger up to the mark with a matching hash, all station events decided, and an approver who is neither the activator nor the requester. Reject is also available.
+- **Preserve:**
+  - no apply at import;
+  - no self-approval;
+  - hard reasons (`FENCED`, `ACTIVATOR_*`, `STATION_UNKNOWN`, `ACTIVATION_*`) can only be discarded;
+  - nothing is ever deleted (staging, decisions, audit, journal);
+  - no automatic failback;
+  - flag default OFF; normal online path unchanged.
+- **Config:**
+  - **Main:** `MESFLOW_STANDBY_ENABLED`, `MESFLOW_STANDBY_SIGNING_KEY` (secret), `_KEY_ID`, `_SITE_ID`, `_SOFT/HARD_LIMIT_HOURS`, `_REVOKED_KEY_IDS`.
+  - **Node:** `unknown_prior_window_s`.
+  - **Compose:** the flag is ON only on `mesflow-test-api-standby`.
+- **Verified rev.2** (DEV, synthetic; `standby/docs/TEST-MATRIX.md`):
+  - node 52; Main unit 21 + 1 skip; Main PG 14;
+  - QA #82 rebound in a scratch copy: e2e 8/8 (F1/F2 pass, no xfail) and laptop 12/12 (L06/L07 pass);
+  - regression 35; E2E drill 44/44; Playwright node 19/19 and console 10/10;
+  - 72 h capacity PASS (p99 8.3 ms).
+- **QA coordination:** QA's unmodified e2e fails by design on rev.2 (it asserts apply-at-import). The rebind diff is posted on #82, and QA removes its xfails only after its own run passes.
+- **Next / blockers:**
+  - SB-P0-09: real-laptop acceptance (owner go + access).
+  - SB-P0-10: deploy needs review, the #73 merge and a go.
+  - Owner decides F5 ("second path" check at activation).
+  - F6: someone with production rights verifies the compat tokenless flags are OFF.
+  - P1: full admin UI, LAN/TLS, ESP after G1–G4, encryption, paper tickets, `prior_request_id` in `kiosk.js`.
 
 ## Current handoff — Kiosk trust release 71.0.0.399 (2026-12-03): merged + built, NOT deployed
 - **Merged to `main` in manifest order**, each at its exact reviewed head with green CI:

@@ -268,7 +268,7 @@ def test_upgrade_0062_to_0063_keeps_rows_downgrades_and_reupgrades():
         with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as conn:
             conn.execute("""INSERT INTO kiosk_identities(device_uuid,device_name,status,token_hash,firmware_version,last_ip)
                             VALUES('KD-LEGACY-1','Legacy','ACTIVE','abc','4.0.0','10.0.0.9')""")
-        r = _alembic('upgrade', 'head', dsn=dsn)
+        r = _alembic('upgrade', '0063_kiosk_device_details', dsn=dsn)
         assert r.returncode == 0, r.stderr[-2000:]
         with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as conn:
             assert conn.execute('SELECT version_num FROM alembic_version').fetchall() == [{'version_num': '0063_kiosk_device_details'}]
@@ -283,7 +283,7 @@ def test_upgrade_0062_to_0063_keeps_rows_downgrades_and_reupgrades():
                 "SELECT column_name FROM information_schema.columns WHERE table_name='kiosk_identities'").fetchall()}
             assert 'wifi_ssid' not in cols and 'boot_count' not in cols
             assert conn.execute("SELECT 1 FROM kiosk_identities WHERE device_uuid='KD-LEGACY-1'").fetchone()
-        r = _alembic('upgrade', 'head', dsn=dsn)
+        r = _alembic('upgrade', '0063_kiosk_device_details', dsn=dsn)
         assert r.returncode == 0, r.stderr[-2000:]
     finally:
         with psycopg.connect(_dsn('postgres'), autocommit=True) as admin:
