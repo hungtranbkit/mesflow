@@ -348,21 +348,37 @@ def main():
     log('freeze.no_event_after_mark', rr.status_code == 409 and sb.get('/standby/v1/status')['journal']['max_seq'] == fz['hwm_seq'])
     journal_before = sb.get('/standby/v1/status')['journal']
 
-    # ------------------------------------------- Main schema rolled back: outbox kept
+    # ------------------------------------------- Main schema rollback (I7): guard, backup, archive, restore
+    counts_q = ("SELECT string_agg(t||'='||n, ',' ORDER BY t) FROM (SELECT 'nodes' t, count(*) n FROM standby_nodes UNION ALL "
+                "SELECT 'grants', count(*) FROM standby_station_grants UNION ALL SELECT 'activators', count(*) FROM standby_activators) x")
+    rows_before = psql(pg, counts_q)
     down = subprocess.run(['docker', 'exec', apic, 'sh', '-c', 'cd /app && alembic downgrade 0063_kiosk_device_details'],
                           capture_output=True, text=True, timeout=120)
+    log('rollback.guard_refuses_nonempty_downgrade', down.returncode != 0 and 'refusing to drop Local Standby data' in down.stderr
+        and psql(pg, 'SELECT version_num FROM alembic_version') == '0064_local_standby' and psql(pg, counts_q) == rows_before,
+        rc=down.returncode, rows=rows_before)
+    dump = subprocess.run(['docker', 'exec', pg, 'sh', '-c', "pg_dump -U mesflow_test -d mesflow_test -Fc -t 'standby_*' -f /tmp/standby.dump "
+                           "&& pg_restore -l /tmp/standby.dump | grep -c 'TABLE DATA public standby_'"],
+                          capture_output=True, text=True, timeout=120)
+    log('rollback.backup_verified', dump.returncode == 0 and dump.stdout.strip() == '8', tables_in_dump=dump.stdout.strip())
+    down = subprocess.run(['docker', 'exec', '-e', 'MESFLOW_STANDBY_DOWNGRADE=archive', apic, 'sh', '-c',
+                           'cd /app && alembic downgrade 0063_kiosk_device_details'], capture_output=True, text=True, timeout=120)
+    archive = psql(pg, "SELECT COALESCE(max(nspname),'') FROM pg_namespace WHERE nspname LIKE 'standby_archive_%'")
     up1 = sb.post('/standby/v1/sync/upload', {}).json()
     journal_mid = sb.get('/standby/v1/status')['journal']
-    log('rollback.main_downgraded_outbox_kept', down.returncode == 0 and up1.get('error') and
+    log('rollback.archived_downgrade_outbox_kept', down.returncode == 0 and archive and
+        psql(pg, 'SELECT version_num FROM alembic_version') == '0063_kiosk_device_details' and up1.get('error') and
         journal_mid['by_sync_state'].get('PENDING') == journal_before['count'],
-        downgrade_rc=down.returncode, upload=up1.get('error'), pending=journal_mid['by_sync_state'])
+        downgrade_rc=down.returncode, archive=archive, upload=up1.get('error'), pending=journal_mid['by_sync_state'])
     upg = subprocess.run(['docker', 'exec', apic, 'sh', '-c', 'cd /app && alembic upgrade head'], capture_output=True, text=True, timeout=120)
     log('rollback.reupgrade', upg.returncode == 0, rc=upg.returncode, err=upg.stderr[-200:])
-    # the node row and grant were dropped with the tables: re-register as an admin would after a rollback
-    psql(pg, f"INSERT INTO standby_nodes(node_id,name,token_sha256) VALUES('{node}','DEV laptop','{__import__('hashlib').sha256(token.encode()).hexdigest()}')")
-    psql(pg, f"INSERT INTO standby_station_grants(node_id,station_id,epoch,valid_until) VALUES('{node}',{st_id},{g['epoch']},CURRENT_TIMESTAMP + interval '30 days')")
+    sql = (HERE / 'packaging' / 'restore-standby-archive.sql').read_text()
+    rst = subprocess.run(['docker', 'exec', '-i', pg, 'psql', '-U', 'mesflow_test', '-d', 'mesflow_test', '-v', 'ON_ERROR_STOP=1',
+                          '-v', f'archive={archive}', '-f', '-'], input=sql, capture_output=True, text=True, timeout=120)
+    log('rollback.archive_restored_same_rows', rst.returncode == 0 and psql(pg, counts_q) == rows_before and
+        psql(pg, "SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'standby_archive_%'") == '0',
+        rc=rst.returncode, rows=psql(pg, counts_q), err=rst.stderr[-300:])
     sups.post(a.api + '/api/auth/login', json={'username': sup, 'password': 'Sup-' + sfx + '-Pw!9'}, timeout=10)
-    sups.post(a.api + '/api/standby/v1/activator-pin', json={'pin': 'pin-' + sfx}, timeout=60)
     adm.post(a.api + '/api/auth/login', json={'username': 'admin', 'password': pw}, timeout=10)
 
     # ------------------------------------------- import with a dropped ACK: STAGING ONLY
@@ -439,9 +455,21 @@ def main():
     log('handback.activator_cannot_approve', r.status_code == 403, http=r.status_code)
     poll = sb.post('/standby/v1/handback/poll', {'station_code': f'SB-{sfx}'}).json()
     log('handback.no_auto_failback', poll.get('state') == 'PENDING' and sb.get(f'/standby/v1/mode?station_code=SB-{sfx}')['mode'] == 'HANDBACK_REQUESTED')
-    r = mgr.post(a.api + f'/api/standby/v1/admin/handbacks/{hid}/approve', json={'note': 'DEV drill reconciled'}, timeout=30)
+    # a SECOND distinct real account approves the handback (password login, no auto-login)
+    mgr2_name = f'sb_quanly2_{sfx}'
+    r = adm.post(a.api + '/api/users', json={'username': mgr2_name, 'display_name': 'Quản lý DEV 2', 'role': 'manager',
+                                            'password': 'Mgr2-' + sfx + '-Pw!9'}, timeout=10)
+    assert r.status_code in (200, 201), r.text
+    mgr2 = requests.Session()
+    assert mgr2.post(a.api + '/api/auth/login', json={'username': mgr2_name, 'password': 'Mgr2-' + sfx + '-Pw!9'}, timeout=10).ok
+    r = mgr2.post(a.api + f'/api/standby/v1/admin/handbacks/{hid}/approve', json={'note': 'DEV drill reconciled'}, timeout=30)
     log('handback.approved_by_second_person', r.status_code == 200 and r.json().get('grant_revoked'), http=r.status_code,
         msg=r.json().get('message'))
+    who = psql(pg, f"""SELECT (SELECT string_agg(DISTINCT decided_by, ',') FROM standby_import_events WHERE node_id='{node}' AND state='APPLIED')
+                         ||'|'||(SELECT string_agg(DISTINCT decided_by, ',') FROM standby_handbacks WHERE node_id='{node}' AND state='APPROVED')""")
+    applied_by, approved_by = (who.split('|') + [''])[:2]
+    log('four_eyes.distinct_real_accounts', applied_by == mgr_name and approved_by == mgr2_name and sup not in (applied_by, approved_by),
+        activator=sup, applied_by=applied_by, handback_approved_by=approved_by)
     poll = sb.post('/standby/v1/handback/poll', {'station_code': f'SB-{sfx}'}).json()
     mode = sb.get(f'/standby/v1/mode?station_code=SB-{sfx}')['mode']
     log('handback.signed_receipt_back_to_normal', poll.get('state') == 'APPROVED' and mode == 'NORMAL', poll=poll, mode=mode)

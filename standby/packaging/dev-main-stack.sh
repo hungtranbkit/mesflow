@@ -27,14 +27,19 @@ DB=postgresql://mesflow_test:mesflow_test_password@$PGIP:5432/mesflow_test
 common=(--network bridge -e MESFLOW_ENV=test -e DATABASE_URL=$DB -e WORKSHOP_DATABASE_URL=$DB
   -e MESFLOW_SECRET_KEY="$(python3 -c 'import secrets;print(secrets.token_hex(24))')" -e WORKSHOP_COOKIE_SECURE=0
   -e MESFLOW_ADMIN_USERNAME=admin -e MESFLOW_ADMIN_PASSWORD="$PW" -e MESFLOW_TIMEZONE=Asia/Ho_Chi_Minh
-  -e MESFLOW_INTERNAL_API_TOKEN=dev-internal-token -e MESFLOW_ENABLE_FORCE_DELETE_PO=1)
+  -e MESFLOW_INTERNAL_API_TOKEN=dev-internal-token)
 pub_on=(); pub_off=()
 [ -n "${PORT_ON:-}" ] && pub_on=(-p "127.0.0.1:$PORT_ON:8080")
 [ -n "${PORT_OFF:-}" ] && pub_off=(-p "127.0.0.1:$PORT_OFF:8080")
+# Default = strict auth (QA #82 I5): no test auto-login, no legacy tokenless/autobind kiosk routes,
+# token enforcement at its default, so four-eyes is exercised with real password logins only.
+# LEGACY_DEV=1 restores the old permissive DEV flags (never for acceptance evidence).
+legacy=()
+[ "${LEGACY_DEV:-0}" = 1 ] && legacy=(-e MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=1 -e MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1
+  -e MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe -e MESFLOW_ENABLE_FORCE_DELETE_PO=1 -e MESFLOW_TEST_AUTO_LOGIN=1 -e MESFLOW_TEST_AUTO_LOGIN_USERNAME=admin)
 docker run -d --name "$P-api" "${pub_on[@]}" "${common[@]}" -e MESFLOW_DEPLOYMENT_ID="$P" -e MESFLOW_STANDBY_ENABLED=1 \
-  -e MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=1 -e MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1 -e MESFLOW_KIOSK_TOKEN_ENFORCEMENT=observe \
-  -e MESFLOW_STANDBY_SIGNING_KEY="$KEY" -e MESFLOW_STANDBY_KEY_ID=dev-k1 -e MESFLOW_STANDBY_SITE_ID=SITE-DEV \
-  -e MESFLOW_TEST_AUTO_LOGIN=1 -e MESFLOW_TEST_AUTO_LOGIN_USERNAME=admin "$IMG" >/dev/null
+  -e MESFLOW_ALLOW_LEGACY_KIOSK_AUTOBIND=0 "${legacy[@]}" \
+  -e MESFLOW_STANDBY_SIGNING_KEY="$KEY" -e MESFLOW_STANDBY_KEY_ID=dev-k1 -e MESFLOW_STANDBY_SITE_ID=SITE-DEV "$IMG" >/dev/null
 API=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$P-api")
 for i in $(seq 1 60); do curl -fsS -m 3 "http://$API:8080/api/system/ready" >/dev/null 2>&1 && break; sleep 2; done
 # second API, same DB, production defaults like compose.test.yml strict: standby flag

@@ -14,10 +14,25 @@ permissions:
   contents: read
 
 jobs:
+  # Fast, parallel gate for the Local Standby node (stdlib + pytest only). The same suite also
+  # runs inside run-all.sh; this job gives its result in ~1 minute without waiting for Docker.
+  standby-node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned pytest
+        run: python3 -m pip install --user pytest==8.4.1
+      - name: Run standby/tests (required, no skips)
+        run: ./scripts/test/standby-node-tests.sh
+
   test:
     runs-on: ubuntu-latest
-    # Backend suites + ~600 serial browser tests exceed 20 minutes on CI.
-    timeout-minutes: 40
+    # Backend suites + ~600 serial browser tests. Measured on hosted runners (2026-12-03/04):
+    # successful runs 22.7-34.3 min; run 47249497424 hit the old 40-min cap just as Playwright
+    # (~13 min) started, i.e. ~54 min on a slow runner. 60 min covers that with margin; a real
+    # hang still fails within the hour. No automatic re-runs.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Run full PostgreSQL/Docker suite

@@ -76,7 +76,12 @@ def test_migration_0064_is_additive_and_follows_0063():
         'standby_activations', 'standby_decisions', 'standby_audit'}
     every = set(re.findall(r'CREATE TABLE IF NOT EXISTS (\w+)', up))
     down = src.split('def downgrade')[1]
-    assert all(t in down for t in every) and 'standby_audit_append_only' in down
+    tables = set(re.search(r'^TABLES = \(([^)]*)\)', src, re.M).group(1).replace("'", '').replace(',', ' ').split())
+    assert tables == every and 'for table in TABLES' in down and 'standby_audit_append_only' in down
+    # I7: the downgrade locks, counts and refuses on data; it never drops a non-empty table
+    assert 'IN ACCESS EXCLUSIVE MODE' in down and 'raise StandbyDowngradeRefused' in down
+    assert down.index('LOCK TABLE') < down.index('SELECT count(*)') < down.index('DROP TABLE')
+    assert "mode != 'archive'" in down and 'SET SCHEMA' in down
     heads = [p.name for p in (ROOT / 'app/migrations/versions').glob('*.py')
              if '"0064_local_standby"' in p.read_text() and 'down_revision' in p.read_text() and p.name != '0064_local_standby.py']
     assert heads == []                                          # nobody else builds on 0064 yet: single head

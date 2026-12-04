@@ -174,3 +174,32 @@ def test_f5_can_only_be_disabled_by_explicit_config(tmp_path, monkeypatch):
     assert config.load(None).require_second_path is False
     monkeypatch.delenv('MESFLOW_STANDBY_REQUIRE_SECOND_PATH')
     assert config.load(None).require_second_path is True
+
+
+@pytest.mark.parametrize('raw', ['on', 'off', 'enabled', '', '2', 'True ', 'nope'])
+def test_f5_unknown_boolean_is_a_config_error_not_off(monkeypatch, raw):
+    from mesflow_standby import config
+    monkeypatch.setenv('MESFLOW_STANDBY_REQUIRE_SECOND_PATH', raw)
+    if raw.strip().lower() in config.TRUE_WORDS:
+        assert config.load(None).require_second_path is True
+        return
+    with pytest.raises(ValueError, match='require_second_path'):
+        config.load(None)
+
+
+@pytest.mark.parametrize('raw,want', [('1', True), ('TRUE', True), ('yes', True), ('0', False), ('false', False), ('No', False)])
+def test_f5_boolean_words_are_exact(monkeypatch, raw, want):
+    from mesflow_standby import config
+    monkeypatch.setenv('MESFLOW_STANDBY_REQUIRE_SECOND_PATH', raw)
+    assert config.load(None).require_second_path is want
+
+
+def test_f5_json_config_rejects_non_boolean(tmp_path):
+    import json
+    from mesflow_standby import config
+    path = tmp_path / 'c.json'
+    path.write_text(json.dumps({'require_second_path': 'maybe'}))
+    with pytest.raises(ValueError):
+        config.load(path)
+    path.write_text(json.dumps({'require_second_path': False}))
+    assert config.load(path).require_second_path is False

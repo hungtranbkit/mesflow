@@ -5,12 +5,31 @@ four-eyes decisions, approved handbacks and an append-only audit trail.
 Additive only: eight NEW tables, no change to any existing table or row, no
 backfill. Nothing reads them unless MESFLOW_STANDBY_ENABLED=1, so an image
 with this migration behaves exactly like one without it while the flag is
-OFF (the default). Downgrade drops only these tables.
+OFF (the default).
+
+Downgrade is GUARDED (QA #82 I7): it never silently drops data.
+- All eight tables are locked (ACCESS EXCLUSIVE, under the migration
+  lock_timeout) before they are counted, so nothing can be written between
+  the check and the drop.
+- Empty tables (flag never used): dropped, an exact inverse of upgrade.
+- Any row (node, grant, activator, activation, staged/decided event,
+  decision, handback, audit): the downgrade REFUSES and the whole migration
+  transaction rolls back, leaving 0064 and every row untouched.
+- Explicit operator workflow (RUNBOOK RB-8): after a verified pg_dump, run the
+  downgrade with MESFLOW_STANDBY_DOWNGRADE=archive. The tables (and the audit
+  trigger function) are MOVED, not dropped, into a new schema
+  standby_archive_<UTC timestamp>; row counts are re-checked after the move
+  and any difference aborts. Nothing is ever re-imported automatically.
+The preferred rollback keeps 0064 and sets MESFLOW_STANDBY_ENABLED unset (OFF).
 
 Never stored: node tokens (only their SHA-256), PINs (only PBKDF2), raw QR
 payloads (the standby sends hashes).
 """
+import os
+from datetime import datetime, timezone
+
 from alembic import op
+from sqlalchemy import text
 
 revision = "0064_local_standby"
 down_revision = "0063_kiosk_device_details"
@@ -147,8 +166,44 @@ def upgrade() -> None:
     """)
 
 
+TABLES = ('standby_audit', 'standby_decisions', 'standby_handbacks', 'standby_import_events',
+          'standby_activations', 'standby_activators', 'standby_station_grants', 'standby_nodes')
+
+
+class StandbyDowngradeRefused(RuntimeError):
+    """0064 holds emergency data; dropping it would lose the ledger/audit."""
+
+
 def downgrade() -> None:
-    for table in ('standby_audit', 'standby_decisions', 'standby_handbacks', 'standby_import_events',
-                  'standby_activations', 'standby_activators', 'standby_station_grants', 'standby_nodes'):
-        op.execute(f'DROP TABLE IF EXISTS {table}')
-    op.execute('DROP FUNCTION IF EXISTS standby_audit_append_only()')
+    mode = os.environ.get('MESFLOW_STANDBY_DOWNGRADE', '').strip().lower()
+    if mode not in ('', 'archive'):
+        raise StandbyDowngradeRefused(f'MESFLOW_STANDBY_DOWNGRADE={mode!r}: only "archive" is accepted')
+    bind = op.get_bind()
+    present = [t for t in TABLES
+               if bind.execute(text('SELECT to_regclass(:t)'), {'t': 'public.' + t}).scalar() is not None]
+    if present:
+        # Lock first, then count: no writer can slip in between the check and the drop/move.
+        bind.execute(text('LOCK TABLE ' + ', '.join(present) + ' IN ACCESS EXCLUSIVE MODE'))
+    counts = {t: bind.execute(text(f'SELECT count(*) FROM {t}')).scalar() for t in present}
+    nonempty = {t: n for t, n in counts.items() if n}
+    if not nonempty:
+        for table in TABLES:
+            op.execute(f'DROP TABLE IF EXISTS {table}')
+        op.execute('DROP FUNCTION IF EXISTS standby_audit_append_only()')
+        return
+    if mode != 'archive':
+        raise StandbyDowngradeRefused(
+            'refusing to drop Local Standby data (rows: ' + ', '.join(f'{t}={n}' for t, n in sorted(nonempty.items()))
+            + '). Preferred rollback: keep 0064 and turn MESFLOW_STANDBY_ENABLED OFF. If the schema really must go, '
+            'take and verify a pg_dump of standby_*, then rerun with MESFLOW_STANDBY_DOWNGRADE=archive '
+            '(RUNBOOK RB-8). Nothing was changed.')
+    schema = 'standby_archive_' + datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')
+    op.execute(f'CREATE SCHEMA {schema}')
+    for table in present:
+        op.execute(f'ALTER TABLE {table} SET SCHEMA {schema}')
+    op.execute(f'ALTER FUNCTION standby_audit_append_only() SET SCHEMA {schema}')
+    moved = {t: bind.execute(text(f'SELECT count(*) FROM {schema}.{t}')).scalar() for t in present}
+    if moved != counts:
+        raise StandbyDowngradeRefused(f'archive verification failed: before={counts} after={moved}')
+    op.execute(f"COMMENT ON SCHEMA {schema} IS 'MESFlow 0064 Local Standby data archived by downgrade; "
+               f"rows={sum(counts.values())}; restore per RUNBOOK RB-8'")

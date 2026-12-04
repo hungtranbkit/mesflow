@@ -16,6 +16,8 @@ fi
 
 printf '[MESFlow TEST] Environment: %s\n' "$MESFLOW_ENV"
 mkdir -p test-results
+printf '\n[MESFlow TEST] Local Standby node suite (standby/tests, required, no skips)\n'
+./scripts/test/standby-node-tests.sh
 printf '\n[MESFlow TEST] Unit tests\n'
 pytest -q -m 'unit and not postgres' --junitxml=test-results/unit.xml
 printf '\n[MESFlow TEST] Intentional static/package contracts\n'

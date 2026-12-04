@@ -32,16 +32,23 @@ Builds on `71.0.0.400` (#73, schema `0063`). With the flag OFF nothing else chan
 
 ## Rollback
 
-Per `docs/operations/ROLLBACK.md`, downgrade the schema with the CURRENT (`.401`) image before swapping images:
+**Preferred: keep `.401` and schema `0064`, set the flag OFF** (unset `MESFLOW_STANDBY_ENABLED`). 0064 is additive, and with the flag OFF every standby route is 404.
 
-```
-alembic downgrade 0063_kiosk_device_details   # drops only the 8 standby tables + trigger function
-```
+The `.400` image cannot start on a `0064` database. Its entrypoint runs `alembic upgrade head` and cannot locate revision `0064` (covered by the test `test_older_image_cannot_boot_on_0064_so_rollback_is_flag_off`). So "roll back the image, keep the schema" is not an option.
 
-Then deploy `71.0.0.400` by its digest, at schema `0063`.
+**Only if `.400` is truly required**, follow `standby/docs/RUNBOOK.md` RB-8. In short:
+1. Flag OFF; every station handed back; no `STAGED`/`RETRY`/`REJECTED_ON_APPLY` events.
+2. `pg_dump -Fc -t 'standby_*'`, then verify it with `pg_restore -l`.
+3. With the CURRENT (`.401`) image:
+   ```
+   alembic downgrade 0063_kiosk_device_details
+   ```
+   - **Empty tables:** dropped (exact inverse of the upgrade).
+   - **Any row:** the downgrade **refuses** and changes nothing; the transaction rolls back. All 8 tables are locked before counting.
+   - **Archive:** after a verified dump, `MESFLOW_STANDBY_DOWNGRADE=archive` moves the tables into `standby_archive_<UTC>` instead of dropping them. Row counts are re-verified. Any other value is refused.
+4. Deploy `71.0.0.400` by its digest, at schema `0063`.
 
-- With the flag OFF the dropped tables are empty: nothing is lost.
-- **If the flag was ever ON**, the tables hold the emergency ledger, decisions and audit. Back them up first (`pg_dump -t 'standby_*'`) and do not downgrade while any import event is non-terminal (`STAGED`/`RETRY`/`REJECTED_ON_APPLY`) or a handback is pending; the laptop journals are never deleted and can be re-imported idempotently.
+Laptop journals are never deleted, but events the node already saw as `STAGED` are **not** re-sent automatically. Nothing is re-imported silently; that is why the downgrade refuses while data exists. Restore from the archive schema or the dump (RB-8 step 6).
 
 ## Not covered
 

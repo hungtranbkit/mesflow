@@ -109,10 +109,33 @@
 - Khi Main phục hồi, nhập lại qua Main **có người thứ hai xác nhận**. Nhập lại bằng UI chưa có trong MVP (SB-P1-05).
 
 ## RB-8 Rollback
-- **Node:** `sudo ./install-dev.sh --rollback` quay về release trước. Journal giữ nguyên vì có backup trước khi đổi.
-- **Main** (cờ OFF trước):
-  1. Bỏ `MESFLOW_STANDBY_ENABLED`.
-  2. `alembic downgrade 0063_kiosk_device_details`; lệnh chỉ xóa 8 bảng standby (gồm staging, quyết định, audit). **Xuất audit/quyết định trước** nếu cần giữ bằng chứng.
-  3. Deploy image trước theo digest.
-  - Outbox của node vẫn PENDING và import lại được sau khi nâng cấp lại (đã diễn tập: 125/125).
+- **Node:**
+  - `sudo ./install-dev.sh --rollback` quay về **đúng release đã ghi lúc cài** (`/opt/mesflow-standby-releases/.rollback-target`), không theo mtime.
+  - Ghi nhận này bị xóa sau một lần rollback thành công. Chạy lần hai sẽ **từ chối**, không tự roll-forward. Muốn chọn bản khác thì gọi tường minh `--rollback <tên release>`.
+  - Từ chối nếu journal có `schema_version` mới hơn bản đích hỗ trợ. Journal giữ nguyên; có backup trước khi đổi.
+- **Main, cách ưu tiên: không downgrade.**
+  - Giữ `71.0.0.401` + schema `0064`, **bỏ `MESFLOW_STANDBY_ENABLED`** (cờ OFF): mọi route standby trả 404 và app chạy như `.400`. 0064 chỉ thêm bảng.
+  - Image `.400` **không khởi động được** trên DB ở `0064`: entrypoint chạy `alembic upgrade head` và không tìm thấy revision `0064`. Vì vậy "rollback app, giữ schema" về `.400` là **không tương thích**.
+- **Main, chỉ khi thật sự phải về `.400`:**
+  1. Cờ OFF, mọi trạm đã handback `APPROVED`, không còn event `STAGED`/`RETRY`/`REJECTED_ON_APPLY`.
+  2. Backup và kiểm: `pg_dump -Fc -t 'standby_*' …` rồi `pg_restore -l` để xác nhận đủ 8 bảng.
+  3. `alembic downgrade 0063_kiosk_device_details` (bằng image `.401`):
+     - **Bảng rỗng** (cờ chưa từng dùng): xóa 8 bảng, đúng nghịch đảo của upgrade.
+     - **Còn bất kỳ dòng nào** (node, grant, activator, activation, event, quyết định, handback, audit): **TỪ CHỐI**, không đổi gì. Cả transaction rollback; giữ `0064` và mọi dòng.
+     - Migration **khóa** cả 8 bảng (ACCESS EXCLUSIVE, theo `lock_timeout`) trước khi đếm, nên không có ghi nào chen vào giữa lúc kiểm tra và lúc xóa/di chuyển.
+  4. Nếu đã backup ở bước 2 và vẫn phải downgrade:
+     - chạy lại với `MESFLOW_STANDBY_DOWNGRADE=archive`. Bảng và hàm trigger được **di chuyển** sang schema `standby_archive_<UTC>`, không xóa;
+     - số dòng được đếm lại sau khi chuyển, lệch là hủy;
+     - giá trị khác `archive` bị từ chối.
+  5. Deploy `.400` theo digest.
+  6. **Khôi phục sau này:** nâng cấp lại `0064` (bảng mới rỗng), **trước khi** bật cờ, rồi chạy
+     `psql -v ON_ERROR_STOP=1 -v archive=standby_archive_<UTC> -f packaging/restore-standby-archive.sql`.
+     - Script chạy trong một transaction.
+     - Nó từ chối nếu bảng mới đã có dữ liệu hoặc archive thiếu bảng.
+     - Nó đếm lại số dòng, gắn lại trigger append-only và xóa schema archive.
+     - Cách khác: `pg_restore` dump ở bước 2.
+- **Journal laptop:** không bao giờ bị xóa.
+  - Event đã báo `STAGED` sẽ **không tự gửi lại** (node chỉ gửi `PENDING`/`RETRY`). Sau khi khôi phục archive, ledger Main đã có sẵn chúng.
+  - **Không** có re-import tự động hay âm thầm nào. Đây là lý do downgrade từ chối khi còn dữ liệu.
+  - Đã diễn tập: rollback schema khi event còn `PENDING` (chưa import) giữ đủ 125/125 và import lại sau khi nâng cấp.
 - **Tắt hẳn tính năng:** cờ OFF. Node chỉ còn thấy snapshot cũ dần tới hết hạn và tự từ chối kích hoạt khi hết hạn cứng.

@@ -52,6 +52,23 @@ class Config:
             return ''
 
 
+TRUE_WORDS, FALSE_WORDS = ('1', 'true', 'yes'), ('0', 'false', 'no')
+
+
+def _strict_bool(key: str, value) -> bool:
+    """Booleans are exact: anything but 1/true/yes or 0/false/no is a configuration error, so a typo
+    (e.g. MESFLOW_STANDBY_REQUIRE_SECOND_PATH=on) stops the service instead of silently turning a
+    safety check off (F5, QA #82 nit). Fail closed."""
+    if isinstance(value, bool):
+        return value
+    word = str(value).strip().lower()
+    if word in TRUE_WORDS:
+        return True
+    if word in FALSE_WORDS:
+        return False
+    raise ValueError(f'invalid boolean for standby config {key!r}: {value!r} (use true/false)')
+
+
 def load(path: str | os.PathLike | None = None) -> Config:
     raw: dict = {}
     path = path or os.environ.get('MESFLOW_STANDBY_CONFIG')
@@ -71,7 +88,7 @@ def load(path: str | os.PathLike | None = None) -> Config:
         if key in ('data_dir', 'backup_dir', 'node_token_file'):
             value = Path(value) if value else None
         elif isinstance(current, bool):
-            value = value if isinstance(value, bool) else str(value).lower() in ('1', 'true', 'yes')
+            value = _strict_bool(key, value)
         elif isinstance(current, int):
             value = int(value)
         elif isinstance(current, float):
