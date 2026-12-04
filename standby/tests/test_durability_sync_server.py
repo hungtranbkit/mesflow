@@ -343,3 +343,24 @@ def test_sigterm_stops_serve_cleanly(tmp_path):
             time.sleep(0.1)
     proc.send_signal(signal.SIGTERM)
     assert proc.wait(timeout=10) == 0
+
+
+def test_carried_over_session_does_not_leak_into_the_next_emergency(active):
+    """2026-12-04 kiosk-laptop run: a session carried over to Main at a freeze stayed "open" locally after
+    the handback, then blocked that worker's START (ALREADY_OPEN) and was listed as finishable."""
+    a = active.record_event(ev(emp='WF|EMP|E001'))
+    act = active.journal.open_activation('ST1')
+    active.drain(station_code='ST1', username='totruong', pin='12345678', reason='Main phục hồi')
+    out = active.freeze(station_code='ST1', username='totruong', pin='12345678', reason='chuyển phiên sang Main')
+    assert out['carried_over'] == [a['session_key']]
+    active.journal.set_activation_status(act['id'], 'CLOSED', 'main:mgr_b', {'test': 'handback approved'})
+    assert active.open_sessions('ST1') == []
+    active.activate(station_code='ST1', username='totruong', pin='12345678', reason='sự cố lần 2',
+                    second_path='PHONE_4G', second_path_note='4G cũng lỗi')
+    assert active.open_sessions('ST1') == []
+    again = active.record_event(ev(emp='WF|EMP|E001'))
+    assert again['status'] in ('CONFIRMED_LOCAL', 'PROVISIONAL') and 'ALREADY_OPEN' not in again['reasons']
+    stale = active.record_event(ev('FINISH', local_session_key=a['session_key'], good_qty=1, defect_qty=0, rework_qty=0))
+    assert stale['status'] == 'REJECTED' and stale['reasons'] == ['SESSION_UNKNOWN_OR_CLOSED']
+    keys = [s['session_key'] for s in active.open_sessions('ST1')]
+    assert keys == [again['session_key']]

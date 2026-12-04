@@ -26,7 +26,7 @@
   const REASONS = {
     QC_HOLD: 'Đang giữ QC — không được bắt đầu', EMPLOYEE_UNKNOWN: 'Không tìm thấy nhân viên', EMPLOYEE_REVOKED: 'Nhân viên đã bị khóa',
     OP_UNKNOWN: 'Không tìm thấy công đoạn', ALREADY_OPEN: 'Người này đang có phiên mở', SNAPSHOT_EXPIRED: 'Dữ liệu quá cũ — không bắt đầu được (dùng phiếu giấy)',
-    SNAPSHOT_STALE: 'Dữ liệu cũ — ghi tạm, chờ duyệt', OWNERSHIP_UNVERIFIED: 'Chưa xác minh quyền ghi trạm — ghi tạm', MAIN_SESSION_STATE_UNKNOWN: 'Phiên trên Main chưa rõ — ghi tạm',
+    SNAPSHOT_STALE: 'Dữ liệu cũ — ghi tạm, chờ duyệt', OWNERSHIP_UNVERIFIED: 'Chưa xác minh quyền ghi trạm — ghi tạm', GRANT_EXPIRED: 'Quyền ghi trạm đã hết hạn — ghi tạm, chờ duyệt', MAIN_SESSION_STATE_UNKNOWN: 'Phiên trên Main chưa rõ — ghi tạm',
     ACTIVATION_PROVISIONAL: 'Kích hoạt khi Main còn trả lời — ghi tạm', START_PROVISIONAL: 'Phiên bắt đầu ở trạng thái tạm', SESSION_UNKNOWN_OR_CLOSED: 'Phiên không tồn tại hoặc đã kết thúc',
     QTY_INVALID: 'Số lượng không hợp lệ', UNKNOWN_PRIOR_OUTCOME: 'Có thể trùng thao tác trước khi khẩn cấp — Main sẽ kiểm tra',
     DRAINING_NO_NEW_START: 'Trạm đang dừng nhận việc mới — chỉ kết thúc phiên', STANDBY_NOT_ACTIVE: 'Trạm không nhận giao dịch (đã đóng băng / chờ bàn giao)', AMBIGUOUS_EMPLOYEE_QR: 'Thẻ trùng nhiều người', AMBIGUOUS_OPERATION_QR: 'Tem trùng nhiều công đoạn',

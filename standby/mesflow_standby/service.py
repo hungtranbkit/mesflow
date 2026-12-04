@@ -317,7 +317,7 @@ class StandbyService:
             if self.journal.read_only_reason:
                 raise StandbyError('JOURNAL_READ_ONLY', 507, self.journal.read_only_reason)
             snap = self.snapshot()
-            d = decide(body, snapshot=snap, activation=activation,
+            d = decide(body, snapshot=snap, activation=self._grant_view(activation, snap),
                        open_local=self.journal.open_local_sessions(station), now=self.clock(),
                        max_soft_age_s=self.cfg.max_soft_age_s, max_hard_age_s=self.cfg.max_hard_age_s,
                        unknown_prior_window_s=self.cfg.unknown_prior_window_s)
@@ -341,6 +341,21 @@ class StandbyService:
             except JournalReadOnly as exc:
                 raise StandbyError('JOURNAL_READ_ONLY', 507, exc.reason) from exc
             return self._public(stored)
+
+    def _grant_view(self, activation: dict, snap: Snapshot | None) -> dict:
+        """The station grant is checked again for EVERY event, not only at activation: Main fences an
+        event received after the grant's valid_until (or after a revoke the node has since learned), so
+        such an event can never be CONFIRMED_LOCAL here. A grant that runs out during a long outage
+        therefore turns new events PROVISIONAL (GRANT_EXPIRED) instead of silently counting them."""
+        if activation.get('ownership') != 'VERIFIED':
+            return activation
+        grant = snap.grants.get(str(activation.get('station_code'))) if snap else None
+        valid_until = ts(grant.get('valid_until')) if grant else None
+        if (grant and str(grant.get('node_id')) == self.cfg.node_id and not grant.get('revoked')
+                and int(grant.get('epoch') or 0) == int(activation.get('epoch') or 0)
+                and valid_until is not None and valid_until > self.clock()):
+            return activation
+        return {**activation, 'ownership': 'GRANT_EXPIRED'}
 
     # ------------------------------------------------------------ import/sync
     def _import_item(self, ev: dict) -> dict:
@@ -528,6 +543,7 @@ class StandbyService:
             'stations': [{'station_code': a['station_code'], 'mode': 'EMERGENCY' if a['status'] == 'ACTIVE' else a['status'],
                           'ownership': a['ownership'], 'epoch': a['epoch'], 'activation_mode': a['mode'],
                           'activated_by': a['activated_by'], 'activated_at': iso(a['activated_at']),
+                          'grant_valid_until': ((snap.grants.get(a['station_code']) or {}).get('valid_until') if snap else None),
                           'hwm_seq': a['hwm_seq'], 'carried_over': json.loads(a['carried_over'] or '[]'),
                           'open_sessions': len(self.journal.open_local_sessions(a['station_code']))} for a in acts],
             'sync': {state: {'count': n, 'label': SYNC_LABELS.get(state, state)}
