@@ -269,6 +269,64 @@ Chỉ laptop/VM **DEV**, Main **DEV**, dữ liệu tổng hợp. Ghi commit SHA,
 
 **E. Luồng đầy đủ:** Emergency → import (staging) → manifest → duyệt bởi người thứ hai → `DRAINING` → handback → receipt → NORMAL. Biên bản: số sự kiện, conflict, discard, chênh lệch.
 
-## 13. Còn pending
+## 13. Review tích hợp main (sau #73) + #83 (task dt_7e7c797b695c483e) — QA độc lập, chỉ DEV synthetic
+
+**Commit được test:**
+- `main` = `e25f3cb` (merge #73). #83 head = `49b7232`, chưa có commit tích hợp nào từ Dell trên GitHub.
+- QA tự dựng bản tích hợp trên nhánh `qa/standby-int-e25f3cb-49b7232` (chỉ để test, không merge):
+  - `3c6b65c` = `e25f3cb` + merge `49b7232`, không conflict. **Tree giống hệt `49b7232`** (`554fa04…`), vì #73 đã nằm trong #83. Delta merge = đúng 11 commit của #83, không có thay đổi nào khác.
+  - `2b4bb2c` = `3c6b65c` + harness #82 `2f3bb4a`.
+- **CI hosted (`postgres-docker-tests`, gate duy nhất đang chạy; `ci-standard` chỉ `workflow_dispatch`; `main` không có branch protection):** run **47244349167** trên `2b4bb2c`: **success**.
+  - unit 594 passed (12 skip);
+  - static 1221 (50 skip), behavior 45 (2 skip), integration 779 (23 skip);
+  - Playwright 624 passed;
+  - **0 failed, 0 xfail/xpass**.
+  - Theo JUnit, phần standby:
+    - regress QA 10/10, e2e QA 5/5, migration order 1/1;
+    - laptop bound L01–L12 12/12, harness 41/41;
+    - Dell `test_standby_pg` 14/14, `test_standby_main_unit` 34 pass + 2 skip.
+  - Skip standby (có giải thích):
+    - 20 kịch bản trừu tượng #81 `BOUND ELSEWHERE` (§9.4), đã được L01–L12 + e2e thay thế;
+    - 2 test đối chiếu `cryptography` (xem dưới).
+  - Các skip còn lại không liên quan standby, đã có từ trước trên `main`: node/ffmpeg/docker CLI không có trong image test.
+- **Local synthetic (không PG, không Docker):**
+  - `standby/tests` 52 passed;
+  - unit Main + harness QA + kiosk-details 192 passed, 1 skipped;
+  - test skip là phép đối chiếu Ed25519 với `cryptography` (image test không có wheel). QA chạy riêng bằng `cryptography` hệ thống: 150/150 chữ ký khớp. Vector RFC 8032 vẫn chạy trong CI.
+- **#82 với `main`:** `MERGEABLE`/`CLEAN`, chỉ thêm 19 file test/docs. Khi #82 vào trước #83, test standby trên `main` skip vì chưa có implementation. Khi #83 vào trước, run tích hợp ở trên chính là bằng chứng.
+
+**Migration 0063 → 0064:** `0064.down_revision = 0063_kiosk_device_details`, một head. Test QA `test_standby_migration_order_qa_pg` (scratch DB: upgrade → downgrade → upgrade) và test 0062→0063 của #73, được #83 sửa để upgrade tới `0063` thay vì `head`, đều chạy trong run trên.
+
+**Review độc lập (code tại `49b7232`):**
+
+| # | Mục | Kết luận | Cần sửa |
+| --- | --- | --- | --- |
+| I1 | Auth/SoD | PASS: route admin cần `admin`/`manager` + same-origin JSON; activator/requester bị 403 ở decide/resolve/handback (r2a–c). Node route dùng bearer token, lưu SHA-256. | — |
+| I2 | Staging-only | PASS: import chỉ ghi `standby_import_events` (r1, e2e). | — |
+| I3 | Idempotency | PASS: `decision_id` replay → `duplicate:true`; dùng lại với body khác → 409 (r4); import mất ACK → không đếm đôi. | — |
+| I4 | F5 kích hoạt khi Main còn sống | **Fail-closed có điều kiện:** probe `ready` → `MAIN_REACHABLE` 409; override chỉ admin và mode `PROVISIONAL_ONLY`. Vẫn **không có xác nhận đường thứ hai**: nếu chỉ đường mạng của laptop tới Main hỏng, một supervisor + PIN là kích hoạt được `CONFIRMED`. Staging-first + duyệt bốn mắt trên Main nên không có dữ liệu nào tự thành chính thức. | Owner chấp nhận rủi ro **hoặc** thêm xác nhận thứ hai (ví dụ PIN người thứ hai trong snapshot) trước production. Không chặn DEV. |
+| I5 | F6 cờ bảo mật | Flag standby mặc định OFF (chỉ `"1"` mới bật; 15 route → 404). `bind_host` node bắt buộc loopback. `dev-main-stack.sh` bật `MESFLOW_ALLOW_LEGACY_TOKENLESS_KIOSK=1`, `ALLOW_LEGACY_KIOSK_AUTOBIND=1`, `KIOSK_TOKEN_ENFORCEMENT=observe` và **`MESFLOW_TEST_AUTO_LOGIN=1`** (ai gọi `/api/auth/test-auto-login` cũng thành admin). | DEV chỉ trong docker bridge/loopback, không publish port ra LAN. Nghiệm thu bốn mắt trên DEV phải dùng API **không** auto-login với 2 tài khoản thật. Các cờ này không bao giờ vào cấu hình production. |
+| I6 | Version/release | **FAIL (phải sửa trước khi build release):** #83 thêm migration `0064` nhưng `VERSION.txt`/`release.json` vẫn `71.0.0.400`. Đây là số của #73 với schema `0063` (theo `d4dbebd`: bản đã build thì không rebuild cùng số). | Bump `71.0.0.401` + manifest phát hành: verify, rollback (flag OFF → downgrade `0063` → image `.400` theo digest). Không chặn DEV nếu DEV gắn nhãn theo SHA. |
+| I7 | Rollback Main | **Rủi ro:** `0064.downgrade` DROP cả 8 bảng vô điều kiện, gồm `standby_audit` (append-only) và `standby_decisions`. Phiên đã APPLY vẫn còn trong bảng nghiệp vụ nhưng mất bằng chứng ai duyệt. Sự kiện đã import ở `STAGED` mà chưa quyết định cũng mất phía Main, còn node không gửi lại vì chỉ resend `PENDING`/`RETRY` (`service.py` `refresh_sync_states`). Token node cũng mất → 401. | Downgrade nên từ chối khi còn activation mở / event chưa terminal / có decision, trừ khi có cờ rõ ràng; hoặc rename sang bảng `_archive` thay vì DROP. RB-8 thêm điều kiện tiên quyết: mọi trạm đã handback APPROVED, đã xuất ledger/audit. |
+| I8 | Rollback node | `install-dev.sh --rollback` chọn thư mục mới thứ 2 theo mtime (`ls -dt`), không theo release đang chạy. Chạy 2 lần sẽ quay lại bản mới, tức roll-forward. Không kiểm tra tương thích `schema_version` của journal khi xuống bản cũ. | Ghi `readlink` của release trước vào file trạng thái; từ chối rollback nếu journal `schema_version` > bản đích. Hiện chỉ DEV, chưa có bản node cũ nào được cài, nên mức thấp. |
+| I9 | CI coverage | **Thiếu:** `run-all.sh` **không chạy** `standby/tests` (52 test node: journal, durability, sync server, rules). Run 47244349167 không có test nào của thư mục này. QA chạy local: 52 passed. | Thêm `standby/tests` vào `scripts/test/run-all.sh` (rootdir riêng vì `conftest` trùng tên) để gate thật sự cover node. |
+
+**DEV endpoint:** đến thời điểm viết, Dell **chưa công bố DEV URL đã verify** (không có comment #83, không có GitHub deployment). QA **không** tự deploy và không smoke endpoint nào. **Thiếu nghiệm thu:** smoke DEV (flag ON, `/api/system/ready` đúng version/`migration_head=0064_local_standby`, 15 route OFF trên API strict, luồng Emergency → staging → duyệt bởi người thứ hai → drain → handback).
+
+**Kế hoạch regression khi merge #83** (bắt buộc xanh trên commit merge thực tế, 0 xfail):
+1. Toàn suite `postgres-docker-tests` (unit, static, behavior, integration, Playwright).
+2. `tests/integration/test_standby_regress_qa_pg.py` r1–r8 (10 test).
+3. `tests/integration/test_standby_e2e_qa_pg.py` (5) + `test_standby_migration_order_qa_pg.py`.
+4. `tests/test_standby_qa_bound_dell_local.py` (L01–L12, `DEVIATIONS = {}`).
+5. `tests/integration/test_standby_pg.py`, `test_standby_main_unit.py` (Dell); `standby/tests` hiện chỉ chạy tay cho tới khi sửa I9.
+6. `test_kiosk_device_details_*` (#73, có sửa ở #83).
+7. Sau khi sửa I7: thêm test "downgrade từ chối khi còn ledger chưa terminal". Test này phải đỏ trên `49b7232`.
+
+**Go/No-go:**
+- **DEV deploy: GO có điều kiện.** Code tích hợp giống hệt bản đã QA; CI 47244349167 xanh; I5 áp dụng cho cách dựng DEV; ghi nhận I6 bằng nhãn SHA.
+- **Merge #83 vào `main`: GO kỹ thuật**, owner quyết. Nên sửa I6 trước hoặc cùng merge.
+- **Production: NO-GO** cho tới khi có: I9 node tests vào CI; I6 bump version + manifest; I7 guard downgrade; quyết định owner về I4; smoke DEV có verify; bench laptop §12.
+
+## 14. Còn pending
 - **Bench phần cứng/VM DEV** (§12): chưa chạy, vì lane này không có thiết bị DEV. **Không** có nghiệm thu vật lý; không chạm laptop xưởng hay production.
-- **Merge:** chờ owner. Thứ tự #73 → rebase #83 → #83 (§11). QA không merge.
+- **Merge:** chờ owner. #73 đã merge (`e25f3cb`); #83 merge sạch lên `main` (§13). QA không merge.

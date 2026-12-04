@@ -124,9 +124,19 @@ def _ev(n, kind, **kw):
     return body
 
 
-def _activate(n, override=False):
+def _supports_second_path(svc) -> bool:
+    import inspect
+    return 'second_path' in inspect.signature(svc.activate).parameters
+
+
+def _activate(n, override=False, second_path='OTHER_DEVICE'):
+    """Contracts v1.2 (F5): record the second-path check when the node supports it.
+    second_path=None omits it (used to prove the node fails closed)."""
+    kw = {}
+    if second_path is not None and _supports_second_path(n['svc']):
+        kw = {'second_path': second_path, 'second_path_note': 'QA DEV: Main checked from a second synthetic client'}
     return n['svc'].activate(station_code=n['station'], username='admin', pin=PIN,
-                             reason='QA: Main failure verified on DEV', partition_override=override)
+                             reason='QA: Main failure verified on DEV', partition_override=override, **kw)
 
 
 def _sessions(db, employee_id):
