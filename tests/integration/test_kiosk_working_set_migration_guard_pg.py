@@ -69,7 +69,7 @@ def test_empty_0065_downgrades_exactly_and_reupgrades(scratch):
     r = _alembic('downgrade', PREV, dsn=scratch)
     assert r.returncode == 0, r.stderr[-2000:]
     assert _state(scratch) == (PREV, None, {})
-    assert _alembic('upgrade', 'head', dsn=scratch).returncode == 0
+    assert _alembic('upgrade', HEAD, dsn=scratch).returncode == 0
     assert _state(scratch) == (HEAD, 0, {})
 
 
@@ -84,6 +84,6 @@ def test_nonempty_0065_refuses_then_archive_moves_rows(scratch):
     version, live, archives = _state(scratch)
     assert version == PREV and live is None and len(archives) == 1
     assert [tuple(x.values()) for x in next(iter(archives.values()))] == [('SYNTH-KIOSK', 1), ('SYNTH-KIOSK', 2)]
-    assert _alembic('upgrade', 'head', dsn=scratch).returncode == 0
+    assert _alembic('upgrade', HEAD, dsn=scratch).returncode == 0
     version, live, archives2 = _state(scratch)
     assert (version, live) == (HEAD, 0) and archives2 == archives
