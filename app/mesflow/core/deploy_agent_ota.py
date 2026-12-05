@@ -111,15 +111,16 @@ class DeployAgentOtaClient:
             status, raw = self._opener(req, cfg["timeout"])
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise DeployAgentError("DEPLOY_AGENT_UNREACHABLE", 503, type(exc).__name__) from None
+        if status in (401, 403):
+            # Checked before parsing: a proxy in front of the Agent may answer
+            # with HTML. Never echo anything about the token itself.
+            raise DeployAgentError("DEPLOY_AGENT_AUTH_FAILED", 502)
         try:
             payload = json.loads((raw or b"{}").decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise DeployAgentError("DEPLOY_AGENT_BAD_RESPONSE", 502, f"HTTP {status}") from None
         if not isinstance(payload, dict):
             raise DeployAgentError("DEPLOY_AGENT_BAD_RESPONSE", 502, f"HTTP {status}")
-        if status in (401, 403):
-            # Never echo anything about the token itself.
-            raise DeployAgentError("DEPLOY_AGENT_AUTH_FAILED", 502)
         if status >= 400 or payload.get("ok") is False:
             code = str(payload.get("error") or f"DEPLOY_AGENT_HTTP_{status}")[:80]
             mapped = 404 if status == 404 else 409 if status == 409 else 400 if status == 400 else 502

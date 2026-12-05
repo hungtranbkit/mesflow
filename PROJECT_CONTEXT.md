@@ -6,35 +6,37 @@
   - the Deploy Agent firmware catalog;
   - OTA jobs with per-device state.
 
-  It can also create one OTA job from an uploaded legacy-ota package, and cancel a job.
-- **Server side:**
-  - `web/firmware_ota.py`: blueprint `/api/firmware-ota/*`;
-  - `core/deploy_agent_ota.py`: server-to-server Agent client (Bearer `MESFLOW_DEPLOY_AGENT_TOKEN`, response allowlists that strip the Agent's file paths, token never echoed);
-  - `core/firmware_package.py`: pure validator. It requires the legacy zip shape and checks manifest sha256/size against the binary, ESP magic, slot size, and that the `MESFLOW_FIRMWARE_IDENTITY` version/hw/build agree with the manifest.
-- **RBAC is EXPLICIT:** new `RBACRepository.has_explicit_grant()`, with no admin/super_admin bypass.
-  - view = `ota.view`; create = `ota.firmware.manage` + `ota.deploy`; cancel = `ota.control`.
-  - Seed: admin and manager have all four, supervisor view only, super_admin none.
-  - Client: `EXPLICIT_GRANT_PAGES` in app.js. `canOpenPage` is still the single gate; its test line was updated.
-- **Create gates** (in order): same-origin, package validation, 1..`MESFLOW_FIRMWARE_OTA_MAX_TARGETS` (default 1), per-target checks, kill switch `MESFLOW_FIRMWARE_OTA_DEPLOY_ENABLED` (default 0), typed confirmation of version + count, instance VERIFIED.
-  - Per-target checks: ACTIVE ESP, ota_capable, online, same hardware_model, strictly older known version, no open Agent job.
-  - `dry_run=1` validates without contacting the Agent upload or writing audit rows.
-- **Audit:** `audit_logs` entity_type `firmware_ota`, source `ADMIN_WEB`, one `fwota-…` correlation id per attempt.
-  - Actions: DEPLOY_REFUSED, DEPLOY_REQUESTED (committed before the Agent call), JOB_CREATED, DEPLOY_FAILED, JOB_CANCELLED, CANCEL_FAILED.
-- **Config:** compose.yml passes `MESFLOW_DEPLOY_AGENT_OTA_URL`, `MESFLOW_DEPLOY_AGENT_TOKEN`, `MESFLOW_FIRMWARE_OTA_DEPLOY_ENABLED=0` and `MESFLOW_FIRMWARE_OTA_MAX_TARGETS=1`. Inert until an operator sets the URL+token AND flips the switch.
-  - No migration. No OTA tables in MESFlow (the Agent is the job source of truth). The Agent repo is unchanged.
-- **Docs:** `docs/FIRMWARE_OTA_ADMIN.md` (authorization flow, gates, audit, config, gaps). Guide section `kiosk-management` gained a Firmware & OTA subsection. `docs/ui-inventory.json` has the new `explicit_grant` permission kind and 26 sidebar pages.
-- **Verified:**
-  - `tests/test_firmware_ota_unit.py`: 50 passed (mocked Agent and DB).
-  - Full DB-free suite in `mesflow-test:404` (`-m 'not postgres and not integration and not slow'`, excluding the integration/e2e/standby_qa dirs): 1951 tests, 2 failures, both pre-existing on origin/main `abfec2b` (`test_autologin_guard_unit` ×2).
-  - Real ESP 5.6.19 legacy package (app sha256 4405dc48…9bce) passes the MESFlow validator AND the Agent's `ota_control._save_firmware_package` (throwaway AGENT_HOME). The v2 `.ota.zip` is refused.
-  - Playwright render with mocked API: view-only vs deploy grants, preflight, hostile device name escaped, 0 page errors.
-  - NOT run: PostgreSQL integration tests and the e2e suite.
-- **Gaps / next:**
-  - no cryptographic package signature (none in the ESP pipeline);
-  - the Agent has no create-job-from-catalog API (upload always creates a job);
-  - the Agent's own web UI can still upload/cancel;
-  - status is polled every 15 s.
-  - To use on B81F later: set URL+token on the MESFlow container, grant roles, flip the switch, then run a dry run, then a 1-device job. This needs owner approval.
+  It can create one job from an uploaded legacy-ota package and cancel a job.
+  - Server: `web/firmware_ota.py`, `core/deploy_agent_ota.py` (server-to-server Bearer `MESFLOW_DEPLOY_AGENT_TOKEN`, allowlisted fields), `core/firmware_package.py` (validator).
+  - Docs: `docs/FIRMWARE_OTA_ADMIN.md` (design/auth/gates/audit) and `docs/FIRMWARE_OTA_ROLLBACK_AND_CONFIG.md` (config, staged enablement 0-3, rollback levels 0-5).
+- **RBAC is EXPLICIT** (`RBACRepository.has_explicit_grant`, no admin/super_admin bypass):
+  - view = `ota.view`; create = `ota.firmware.manage` + `ota.deploy`; cancel = `ota.control`;
+  - the seed is unchanged (admin and manager all four, supervisor view, super_admin none);
+  - client: `EXPLICIT_GRANT_PAGES` in app.js.
+- **Create gates:** same-origin, package validation, target cap (default 1), per-target checks (ACTIVE ESP, ota_capable, online, same hw, strictly older version, no open job), kill switch `MESFLOW_FIRMWARE_OTA_DEPLOY_ENABLED` (default 0), typed confirmation, instance VERIFIED. `dry_run=1` has no side effects.
+- **Audit:** `audit_logs` with entity_type `firmware_ota`, one `fwota-…` correlation id per attempt.
+  - REQUESTED is written before the Agent call and is mandatory (if it fails, the Agent is not called).
+  - The post-call rows are best-effort. A failed write is logged and the response carries `audit_incomplete: true` (review fix r1).
+- **Review fixes (round 1):**
+  - an Agent 401/403 is classified before JSON parsing (an HTML proxy 401 maps to AUTH_FAILED);
+  - post-call audits are best-effort;
+  - the device version parser tolerates a prefixed APP_VERSION (real firmware sends FW_VERSION; verified in the ESP source).
+- **Config:**
+  - `compose.yml` passes the 4 variables with inert defaults. No migration, no Deploy Agent change.
+  - `compose.test.yml` adds `mock-deploy-agent` (`tests/fixtures/mock_deploy_agent.py`, stdlib, no device). `mesflow-test-api` uses it with the switch on and cap 2; the strict API keeps the production defaults.
+- **Tests:**
+  - `tests/test_firmware_ota_unit.py`: 59 passed.
+  - `tests/integration/test_firmware_ota_pg.py`: 17 cases (14 functions), PostgreSQL + mock Agent. It covers the real seed, a revoked grant, inventory, dry run, job + audit + per-device progress, the cap, unsafe targets, cancel, Agent refusal/outage, cross-site, the strict API staying inert, and a 1.5 MB package.
+  - `tests/e2e/firmware-ota.spec.js`: 2 tests, browser + real backend + mock Agent.
+  - Local isolated stack `docker compose -p fwota-it` with an explicit-subnet override, because Dell's Docker address pool is exhausted:
+    - full pytest phase PASS (standby 86, unit 710 + 12 skipped, static 1350 + 51 skipped, behavior 53 + 2 skipped, integration 839 + 23 skipped);
+    - Playwright full run was in progress at checkpoint (≥314/635, 0 failures so far, both firmware-ota specs passed);
+    - the PG phase ran on the pre-fix API image; the firmware PG file is re-run after the fixes.
+  - DB-free suite in `mesflow-test:404`: 1960 tests, 2 failures, both baseline (`test_autologin_guard_unit` ×2, also failing on origin/main `abfec2b` in that image; CI on main `abfec2b` = success).
+- **Next:**
+  - confirm CI for the pushed SHA and the end of the local Playwright run;
+  - mark the PR ready only with owner approval;
+  - enabling follows the ROLLBACK_AND_CONFIG runbook stages and needs owner approval for each stage.
 
 ## Latest handoff — Offline-sync idempotency scoped to the kiosk identity (2026-12-05, branch fix/kiosk-idempotency-identity-scope-20261205, PR #92, release 71.0.0.404, migration 0067)
 - **Root cause (proven on PRODUCTION_TEST, read-only):** Máy 1 (fc0c33a9…) and Máy 2 (0f2d2ad3…) both carry the DEVICE_ID label `ESP32-KIOSK-001`. Firmware builds `client_event_id = <DEVICE_ID>-<counter>`.

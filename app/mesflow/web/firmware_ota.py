@@ -26,6 +26,7 @@ is written to audit_logs with a correlation id. No secret is ever audited.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import uuid
@@ -104,7 +105,9 @@ def local_inventory() -> list[dict]:
 
 
 def _version_tuple(value) -> tuple[int, ...] | None:
-    m = re.match(r"^\s*v?(\d+)\.(\d+)\.(\d+)", str(value or ""))
+    # Devices report FW_VERSION ("5.6.18"); tolerate a prefixed form
+    # such as "ESP32-KIOSK-5.6.18-KIMEX-INTEGRATED" (APP_VERSION) too.
+    m = re.search(r"(?<![\d.])(\d+)\.(\d+)\.(\d+)(?![\d])", str(value or ""))
     return tuple(int(x) for x in m.groups()) if m else None
 
 
@@ -140,6 +143,19 @@ def _audit(action: str, entity_id: str, correlation_id: str, *, after=None, meta
                          actor_username=actor["username"], actor_user_id=actor["user_id"],
                          correlation_id=correlation_id, after=after,
                          metadata={**(metadata or {}), "actor_role": actor["role"]}, source="ADMIN_WEB")
+
+
+def _audit_after_agent_call(action: str, entity_id: str, correlation_id: str, **kw) -> bool:
+    """Audit an outcome the Agent has ALREADY produced. The Agent call cannot
+    be rolled back, so a failing audit write must not turn a created job into
+    a 500 (that invites a blind retry). The pre-call REQUESTED row is
+    mandatory; this one is best-effort, logged, and flagged in the response."""
+    try:
+        _audit(action, entity_id, correlation_id, **kw)
+        return True
+    except Exception:
+        logging.getLogger(__name__).exception("firmware OTA audit write failed action=%s correlation_id=%s", action, correlation_id)
+        return False
 
 
 def _same_origin(require_json: bool):
@@ -296,14 +312,16 @@ def create_deployment():
     try:
         result = client().upload_and_create_job(raw, package.filename, ids)
     except DeployAgentError as exc:
-        _audit("FIRMWARE_OTA_DEPLOY_FAILED", ",".join(ids), correlation_id,
-               metadata={"kiosk_ids": ids, "reason": exc.code, "package_sha256": package.package_sha256})
-        return jsonify(ok=False, error=exc.code, source="DEPLOY_AGENT", correlation_id=correlation_id), exc.status
+        audited = _audit_after_agent_call("FIRMWARE_OTA_DEPLOY_FAILED", ",".join(ids), correlation_id,
+                                          metadata={"kiosk_ids": ids, "reason": exc.code, "package_sha256": package.package_sha256})
+        return jsonify(ok=False, error=exc.code, source="DEPLOY_AGENT", correlation_id=correlation_id,
+                       audit_incomplete=not audited), exc.status
     job = result.get("job") or {}
-    _audit("FIRMWARE_OTA_JOB_CREATED", str(job.get("id") or ",".join(ids)), correlation_id,
-           after={"job": job, "firmware": result.get("firmware")},
-           metadata={"kiosk_ids": ids, "app_sha256": package.app_sha256, "package_sha256": package.package_sha256})
-    return jsonify(ok=True, job=job, firmware=result.get("firmware"), package=meta, correlation_id=correlation_id), 201
+    audited = _audit_after_agent_call("FIRMWARE_OTA_JOB_CREATED", str(job.get("id") or ",".join(ids)), correlation_id,
+                                      after={"job": job, "firmware": result.get("firmware")},
+                                      metadata={"kiosk_ids": ids, "app_sha256": package.app_sha256, "package_sha256": package.package_sha256})
+    return jsonify(ok=True, job=job, firmware=result.get("firmware"), package=meta, correlation_id=correlation_id,
+                   audit_incomplete=not audited), 201
 
 
 @bp.post("/api/firmware-ota/jobs/<job_id>/cancel")
@@ -320,9 +338,10 @@ def cancel(job_id):
         before_status = client().get_job(job_id).get("status")
         job = client().cancel_job(job_id)
     except DeployAgentError as exc:
-        _audit("FIRMWARE_OTA_CANCEL_FAILED", job_id, correlation_id, metadata={"reason": exc.code, "note": reason})
-        return jsonify(ok=False, error=exc.code, source="DEPLOY_AGENT", correlation_id=correlation_id), exc.status
-    _audit("FIRMWARE_OTA_JOB_CANCELLED", job_id, correlation_id,
-           after={"status": job.get("status"), "devices": job.get("devices")},
-           metadata={"note": reason, "before_status": before_status})
-    return jsonify(ok=True, job=job, correlation_id=correlation_id)
+        audited = _audit_after_agent_call("FIRMWARE_OTA_CANCEL_FAILED", job_id, correlation_id, metadata={"reason": exc.code, "note": reason})
+        return jsonify(ok=False, error=exc.code, source="DEPLOY_AGENT", correlation_id=correlation_id,
+                       audit_incomplete=not audited), exc.status
+    audited = _audit_after_agent_call("FIRMWARE_OTA_JOB_CANCELLED", job_id, correlation_id,
+                                      after={"status": job.get("status"), "devices": job.get("devices")},
+                                      metadata={"note": reason, "before_status": before_status})
+    return jsonify(ok=True, job=job, correlation_id=correlation_id, audit_incomplete=not audited)

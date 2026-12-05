@@ -1,5 +1,7 @@
 # Firmware & OTA management (MESFlow admin web ↔ Deploy Agent)
 
+Configuration, staged enablement and rollback: `docs/FIRMWARE_OTA_ROLLBACK_AND_CONFIG.md`.
+
 Status: **development branch only**. Nothing is enabled by merging or deploying this code: with no
 Agent URL/token the screen is read-only "not configured", and job creation stays behind
 `MESFLOW_FIRMWARE_OTA_DEPLOY_ENABLED=0`.
@@ -97,9 +99,12 @@ download time it checks device readiness again (idle, empty offline queue, healt
 | `FIRMWARE_OTA_DEPLOY_FAILED` | the Agent refused or was unreachable (`metadata.reason`) |
 | `FIRMWARE_OTA_JOB_CANCELLED` / `FIRMWARE_OTA_CANCEL_FAILED` | cancel (operator note, status before) |
 
-The Agent call has external side effects, so it cannot share a transaction with the audit row. The
-REQUESTED row is therefore committed *before* the call, and a later FAILED or JOB_CREATED row records
-the outcome. If writing the audit row fails, the request fails before the Agent is contacted.
+The Agent call has external side effects, so it cannot share a transaction with the audit row:
+- **Before the call:** the REQUESTED row is committed first and is **mandatory**. If it cannot be
+  written, the request fails and the Agent is never contacted.
+- **After the call:** the outcome row (JOB_CREATED / DEPLOY_FAILED / JOB_CANCELLED / CANCEL_FAILED) is
+  **best-effort**. The Agent has already acted, so a failed write is logged, the response carries
+  `audit_incomplete: true`, and the job is still reported (no 500 that would invite a blind retry).
 
 ## Configuration (MESFlow app container)
 
@@ -130,6 +135,17 @@ the outcome. If writing the audit row fails, the request fails before the Agent 
 - **Job status is polled, not pushed.** The page refreshes every 15 s while a job is RUNNING.
 
 ## Tests
+- `tests/integration/test_firmware_ota_pg.py`: PostgreSQL plus the mock Deploy Agent from
+  `compose.test.yml`. It covers:
+  - the real RBAC seed, including revoking a grant;
+  - inventory read from `kiosk_identities`/`kiosk_status`, and the dry run writing nothing;
+  - job creation with `audit_logs` rows and per-device progress, and the 2-target cap;
+  - unsafe targets, cancel, an Agent refusal or outage, cross-site refusal;
+  - the production-default (strict) API staying inert, and a 1.5 MB package.
+- `tests/e2e/firmware-ota.spec.js`: browser + real backend + mock Agent:
+  - kiosks created via bind/heartbeat;
+  - dry run, refused confirmation, job creation, progress, cancel, audit;
+  - a view-only supervisor.
 
 - `tests/test_firmware_ota_unit.py` (50 tests, mocked Agent and mocked DB):
   - package validation and the client transport;

@@ -24,6 +24,21 @@ services:
         max-size: "10m"
         max-file: "5"
 
+  # Stdlib mock of the Deploy Agent ESP OTA admin API (tests/fixtures/mock_deploy_agent.py).
+  # It has no device connection; jobs only move when a test calls /__mock/progress.
+  mock-deploy-agent:
+    image: python:3.13-slim-bookworm
+    command: ["python", "-I", "/mock/mock_deploy_agent.py"]
+    environment:
+      MOCK_AGENT_TOKEN: test-mock-deploy-agent-token
+    volumes:
+      - ./tests/fixtures/mock_deploy_agent.py:/mock/mock_deploy_agent.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
   mesflow-test-api:
     build:
       context: .
@@ -62,10 +77,19 @@ services:
       # mechanism (proves it isn't rotted for a future rollback) without
       # requiring every test file to flip it on itself.
       MESFLOW_LEGACY_HEALTH_WRITER_ENABLED: "1"
+      # Firmware & OTA admin (docs/FIRMWARE_OTA_ADMIN.md) against the MOCK
+      # Deploy Agent below -- never a real Agent, never a real device. The
+      # strict API keeps the production defaults (not configured, switch off).
+      MESFLOW_DEPLOY_AGENT_OTA_URL: http://mock-deploy-agent:8090
+      MESFLOW_DEPLOY_AGENT_TOKEN: test-mock-deploy-agent-token
+      MESFLOW_FIRMWARE_OTA_DEPLOY_ENABLED: "1"
+      MESFLOW_FIRMWARE_OTA_MAX_TARGETS: "2"
     volumes:
       - ./runtime/tutorials:/data/tutorials:ro
     depends_on:
       postgres-test:
+        condition: service_healthy
+      mock-deploy-agent:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/system/ready"]
@@ -176,6 +200,7 @@ services:
       MESFLOW_TIMEZONE: Asia/Ho_Chi_Minh
       MESFLOW_ENABLE_FORCE_DELETE_PO: "1"
       PYTEST_ADDOPTS: --strict-markers
+      MOCK_DEPLOY_AGENT_URL: http://mock-deploy-agent:8090
     depends_on:
       mesflow-test-api:
         condition: service_healthy
@@ -218,6 +243,7 @@ services:
     environment:
       MESFLOW_BASE_URL: http://mesflow-test-edge:8080
       MESFLOW_STRICT_BASE_URL: http://mesflow-test-api-strict:8080
+      MOCK_DEPLOY_AGENT_URL: http://mock-deploy-agent:8090
     depends_on:
       mesflow-test-edge:
         condition: service_healthy

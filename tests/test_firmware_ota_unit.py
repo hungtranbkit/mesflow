@@ -454,3 +454,48 @@ def test_ui_page_is_registered_gated_by_explicit_grant_and_never_holds_agent_sec
     for forbidden in ("MESFLOW_DEPLOY_AGENT_TOKEN'", "/api/esp-ota", "Authorization", "deploy.mesflow.net"):
         assert forbidden not in page
     assert "renderEspOta" not in app_js
+
+
+# -- review fixes (PR #94 review round 1) ---------------------------------------------------
+def test_html_401_from_a_proxy_is_still_an_auth_failure(agent_env):
+    rec = Recorder([(401, b"<html><body>401 Authorization Required</body></html>")])
+    with pytest.raises(DeployAgentError) as err:
+        DeployAgentOtaClient(rec).list_jobs()
+    assert err.value.code == "DEPLOY_AGENT_AUTH_FAILED"
+
+
+def test_created_job_is_reported_even_if_the_follow_up_audit_fails(world, monkeypatch):
+    monkeypatch.setenv("MESFLOW_FIRMWARE_OTA_DEPLOY_ENABLED", "1")
+    calls = []
+
+    def flaky(action, entity_id, cid, **kw):
+        calls.append(action)
+        if action == "FIRMWARE_OTA_JOB_CREATED":
+            raise RuntimeError("db down")
+
+    monkeypatch.setattr(firmware_ota, "_audit", flaky)
+    r = deploy(client_as("manager"), confirm_version="5.6.19", confirm_target_count="1")
+    assert r.status_code == 201 and r.get_json()["audit_incomplete"] is True
+    assert calls == ["FIRMWARE_OTA_DEPLOY_REQUESTED", "FIRMWARE_OTA_JOB_CREATED"]
+    assert len(world["agent"].uploads) == 1
+
+
+def test_agent_is_never_called_when_the_requested_audit_cannot_be_written(world, monkeypatch):
+    monkeypatch.setenv("MESFLOW_FIRMWARE_OTA_DEPLOY_ENABLED", "1")
+
+    def broken(action, *a, **kw):
+        if action == "FIRMWARE_OTA_DEPLOY_REQUESTED":
+            raise RuntimeError("db down")
+
+    monkeypatch.setattr(firmware_ota, "_audit", broken)
+    r = deploy(client_as("manager"), confirm_version="5.6.19", confirm_target_count="1")
+    assert r.status_code == 500
+    assert world["agent"].uploads == []
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("5.6.18", (5, 6, 18)), ("v5.6.18", (5, 6, 18)),
+    ("ESP32-KIOSK-5.6.18-KIMEX-INTEGRATED", (5, 6, 18)), ("", None), ("unknown", None), ("1.2", None),
+])
+def test_device_version_parser(value, expected):
+    assert firmware_ota._version_tuple(value) == expected
