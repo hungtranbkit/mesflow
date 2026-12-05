@@ -685,6 +685,10 @@ def kiosk_offline_snapshot():
             full['working_set']=OfflineSyncRepository().working_set(
                 str(identity['device_uuid']),station_code,capacity,since,
                 scan_device_ids=(str(body.get('device_id') or ''),))
+            # One revision label for the whole payload (employees + working
+            # set); devices echo it on offline events for audit only.
+            import hashlib as _hashlib
+            full['revision']=_hashlib.sha256(f"{full['revision']}:{full['working_set']['revision']}".encode()).hexdigest()[:20]
             return jsonify(ok=True,**full)
         return jsonify(ok=True,**OfflineSyncRepository().snapshot(str(identity['device_uuid']),station_code))
     except Exception as exc:return err(exc)
