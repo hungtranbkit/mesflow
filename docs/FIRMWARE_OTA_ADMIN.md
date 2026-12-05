@@ -85,6 +85,33 @@ through with these defaults.
 
 The page never downgrades firmware (`VERSION_NOT_NEWER`).
 
+## Deployment checklist (each stage needs separate owner approval)
+
+**Before merge**
+- [ ] Draft PR reviewed; CI `PostgreSQL Docker Tests` green on the head SHA.
+- [ ] Release commit bumps the version with `scripts/bump-version.sh` (this PR does not bump it).
+
+**Stage 0 — deploy inert** (no migration)
+- [ ] Deploy with `scripts/deploy.sh <target> <version>` (docs/DEPLOY_ARCHITECTURE_A.md); `/api/system/ready` reports the new version.
+- [ ] The page opens for an `ota.view` role and shows "Chưa cấu hình kết nối Deploy Agent"; no `firmware_ota` rows in `audit_logs`.
+- [ ] `scripts/deploy-rollback.sh <target> --dry-run` names the previous digest.
+
+**Stage 1 — read-only Agent connection** (switch stays `0`)
+- [ ] Generate a token, set it on the Agent and in the MESFlow env, and check it without printing it:
+  `docker exec <app> sh -c 'test -n "$MESFLOW_DEPLOY_AGENT_TOKEN" && echo TOKEN_SET'`.
+- [ ] Set `MESFLOW_DEPLOY_AGENT_OTA_URL` to a URL reachable from the app container, then recreate the app.
+- [ ] The page lists the firmware catalog and jobs with no Agent error (`DEPLOY_AGENT_AUTH_FAILED` = tokens differ, `DEPLOY_AGENT_UNREACHABLE` = URL/network).
+
+**Stage 2 — dry run with the real package** (switch still `0`; the dry run needs the Stage 1 connection)
+- [ ] Use the legacy package (`esp-kiosk-<ver>-<profile>.legacy-ota.zip`). The app SHA256 shown must equal the release record (5.6.19: `4405dc48…9bce`).
+- [ ] The target shows `current → new` and READY; there is no Agent upload and no audit row.
+
+**Stage 3 — one-device OTA window** (separate approval)
+- [ ] The kiosk is idle: no open work session, empty offline queue. Record its current version and build.
+- [ ] Set `MESFLOW_FIRMWARE_OTA_DEPLOY_ENABLED=1` with `MESFLOW_FIRMWARE_OTA_MAX_TARGETS=1`, recreate the app, then approve: re-type the version and `1`.
+- [ ] Watch PENDING → … → SUCCESS. The next heartbeat must report the new `firmware_version`.
+- [ ] Set the switch back to `0`. Keep the `correlation_id`, the Agent job id, the app SHA256 and the before/after versions.
+
 ## Tests
 
 `tests/test_firmware_ota_unit.py` (no database; mocked Agent transport and DB) covers:
