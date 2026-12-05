@@ -301,6 +301,19 @@ def test_active_sessions_beyond_capacity_keep_most_recent():
     assert all(r['priority'] == 'ACTIVE_SESSION' for r in sel)
 
 
+def test_priority_change_alone_is_an_upsert():
+    # Review r2: one selected op moving PLANNED -> IN_PROGRESS keeps its order
+    # and fields but changes tier; the kiosk must get an upsert.
+    row = dict(eligible_of(universe())[0], status='PLANNED')
+    sel = ws.select_working_set([row], 4)
+    entries, revision, _ = ws.plan(sel, 4, base=None, eligible_ids={row['id']}, state={})
+    base = ws.Manifest(1, revision, 4, tuple(entries))
+    sel2 = ws.select_working_set([dict(row, status='IN_PROGRESS')], 4)
+    assert sel[0]['priority'] != sel2[0]['priority']
+    entries2, revision2, instr = ws.plan(sel2, 4, base=base, eligible_ids={row['id']}, state={})
+    assert revision2 != revision and instr['mode'] == 'DELTA' and [u['id'] for u in instr['upserts']] == [row['id']]
+
+
 def test_scan_forms_match_alias_bits():
     assert ws.scan_forms({'qr': 'WF|OP|BÀN', 'code': 'B1'}) == [(1, 'WF|OP|BÀN'), (2, 'WF|OP|B1'), (4, 'WF|OP|BN')]
     assert ws.scan_forms({'qr': 'WF|OPID|7', 'code': ''}) == []

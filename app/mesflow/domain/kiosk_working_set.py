@@ -252,7 +252,9 @@ def select_working_set(eligible: Sequence[Mapping[str, Any]], capacity: int, *,
 
 
 def row_hash(row: Mapping[str, Any]) -> str:
-    payload = json.dumps({k: row.get(k) for k in (*ROW_KEYS, 'alias_flags')},
+    # Everything the upsert carries, priority included, so any change to a
+    # cached row (e.g. PLANNED -> IN_PROGRESS tier) yields a new hash/upsert.
+    payload = json.dumps({k: row.get(k) for k in (*ROW_KEYS, 'alias_flags', 'priority')},
                          default=str, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
