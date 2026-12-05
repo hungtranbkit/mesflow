@@ -261,7 +261,7 @@ class OfflineSyncRepository:
                     raw_ids = sorted({kiosk_id, *([str(ident['device_id'])] if ident and ident['device_id'] else [])})
                     cur.execute(f"""SELECT operation_id, extract(epoch FROM max(occurred_at))::float8 at
                         FROM kiosk_events
-                        WHERE device_uuid = ANY(%s) AND payload->>'kiosk_uuid' = %s
+                        WHERE device_uuid = ANY(%s) AND payload_json->>'kiosk_uuid' = %s
                           AND event_type='SCAN_OPERATION' AND operation_id IS NOT NULL
                           AND occurred_at > CURRENT_TIMESTAMP - interval '{self.WS_SCAN_WINDOW}'
                         GROUP BY operation_id""", (raw_ids, kiosk_id))

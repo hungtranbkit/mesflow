@@ -11,7 +11,7 @@
   - `OfflineSyncRepository.working_set`:
     - REPLACE-only clients (`delta` absent; all current firmware) take NO lock and write NOTHING.
     - `delta=1` clients: selection and manifest publish run in ONE transaction under a per-kiosk advisory lock. Manifests are kept to 8 per kiosk (`MANIFEST_RETENTION`); an older base gets a REPLACE.
-  - Scan recency comes only from SCAN_OPERATION events whose `payload.kiosk_uuid` was set by `/api/lookup` after a read-only X-Kiosk-Token check (`_token_verified_kiosk_uuid`, ACTIVE identity). It is queried through the (device_uuid, occurred_at) index using the identity's uuid and legacy device_id. Raw headers never steer recency.
+  - Scan recency comes only from SCAN_OPERATION events whose `payload_json.kiosk_uuid` was set by `/api/lookup` after a read-only X-Kiosk-Token check (`_token_verified_kiosk_uuid`, ACTIVE identity). It is queried through the (device_uuid, occurred_at) index using the identity's uuid and legacy device_id. Raw headers never steer recency.
   - `/api/lookup` operation payload adds `status`, `po_status`, `alias_flags` and `cacheable` (from `WS_ELIGIBLE_WHERE`, the one eligibility clause the working-set query also uses).
   - Migration **0065_kiosk_working_set** (table `kiosk_working_set_manifests`), guarded downgrade:
     - empty: dropped;
