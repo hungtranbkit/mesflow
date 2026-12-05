@@ -393,6 +393,21 @@ def _legacy_kiosk_identity(body=None):
     row, _token = KioskRepository().bind_legacy(bind_body, request.remote_addr or '')
     return row
 
+def _token_verified_kiosk_uuid():
+    """Canonical device_uuid of an ACTIVE kiosk whose X-Kiosk-Token verifies,
+    else None. Read-only: never registers or binds (unlike the legacy resolver)."""
+    token=str(request.headers.get('X-Kiosk-Token') or '').strip()
+    if not token: return None
+    from mesflow.db.connection import fetch_one
+    for header in ('X-Device-UUID','X-Device-ID'):
+        cand=str(request.headers.get(header) or '').strip()
+        if not cand: continue
+        row=fetch_one("SELECT device_uuid,status,token_hash FROM kiosk_identities WHERE device_uuid=%s LIMIT 1",(cand,))
+        if row:
+            ok=str(row.get('status') or '').upper()=='ACTIVE' and KioskRepository.token_matches(row.get('token_hash'),token)
+            return str(row['device_uuid']) if ok else None
+    return None
+
 def _kiosk_token_state(identity):
     """'ok' | 'missing' | 'mismatch' for THIS identity's X-Kiosk-Token."""
     import hashlib,hmac
@@ -671,7 +686,10 @@ def kiosk_offline_snapshot():
         identity=_require_device_token(_legacy_kiosk_identity(body))
         station=fetch_one("SELECT code FROM stations WHERE id=%s",(identity.get('station_id'),)) if identity.get('station_id') else None
         station_code=str((station or {}).get('code') or '')
-        if str(request.args.get('working_set') or '') not in ('','0'):
+        ws_flag=str(request.args.get('working_set') or '')
+        if ws_flag not in ('','0','1'):
+            return jsonify(ok=False,error='working_set must be 1 (or absent/0 for the legacy snapshot)',code='BAD_WORKING_SET_REQUEST'),400
+        if ws_flag=='1':
             # Opt-in server-owned working set (kiosk_working_set). Legacy
             # callers never send the flag and get the unchanged snapshot.
             from mesflow.domain.kiosk_working_set import WorkingSetRequestError,parse_capacity,parse_delta,parse_since
@@ -850,7 +868,14 @@ def legacy_lookup():
             key=qr.split('|')[-1]
             row=KioskRepositoryLookup.operation(qr,key)
             if not row: raise NotFoundError('operation not found')
-            if device: KioskEventRepository().ingest({'event_uuid':f'{device}-SCAN-OP-{uuid.uuid4()}','device_uuid':device,'event_type':'SCAN_OPERATION','severity':'INFO','message':f"Quét OP {row['code']}",'operation_id':row['id'],'payload':{'qr':qr}})
+            if device:
+                payload={'qr':qr}
+                # Only a kiosk that PROVES its identity (token) may steer its
+                # own cache recency; the raw header of this anonymous endpoint
+                # never can (it is still logged as before).
+                verified=_token_verified_kiosk_uuid()
+                if verified: payload['kiosk_uuid']=verified
+                KioskEventRepository().ingest({'event_uuid':f'{device}-SCAN-OP-{uuid.uuid4()}','device_uuid':device,'event_type':'SCAN_OPERATION','severity':'INFO','message':f"Quét OP {row['code']}",'operation_id':row['id'],'payload':payload})
             # BUG (found 2026-08-22): this is the endpoint the ESP32 kiosk actually
             # calls to validate an OP QR (/api/kiosk-web/scan's po_status check
             # never runs here). Without this, scanning an Operation whose PO has
@@ -867,7 +892,8 @@ def legacy_lookup():
             # resolver over every operation.
             from mesflow.domain.kiosk_working_set import operation_alias_flags
             return jsonify(ok=True,type='operation',operation={'id':row['id'],'code':row['code'],'name':row['name'],'qr':row['qr'],'po':row['po_code'],'part':row['part_code'],
-                'status':row.get('status'),'po_status':row.get('po_status'),'alias_flags':operation_alias_flags(row)})
+                'status':row.get('status'),'po_status':row.get('po_status'),'alias_flags':operation_alias_flags(row),
+                'cacheable':OfflineSyncRepository().cacheable(int(row['id']))})
         raise ValueError('unsupported qr')
     except Exception as exc:return err(exc)
 

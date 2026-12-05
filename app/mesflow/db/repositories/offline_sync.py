@@ -51,6 +51,11 @@ from mesflow.services.kiosk_reconciliation import ReconciliationResult, compute_
 # một dòng việc mà server sẽ từ chối lúc đồng bộ ngược -- tức là công đã làm
 # nhưng không ghi được, đúng thứ chế độ offline sinh ra để tránh.
 STARTABLE_ONLY_O = type_in_sql(STARTABLE_TYPES, 'o')
+# THE working-set eligibility rule (aliases o = operations, po = its PO).
+# /api/lookup reports the same verdict as `cacheable`, so a kiosk never
+# decides lifecycle itself.
+WS_ELIGIBLE_WHERE = (f"po.status='IN_PROGRESS' AND o.status NOT IN ('COMPLETED','CANCELLED') "
+                     f"AND {STARTABLE_ONLY_O}")
 
 BUSINESS_ERRORS = (ValueError, ConflictError, NotFoundError, RepositoryError)
 
@@ -168,6 +173,13 @@ class OfflineSyncRepository:
     WS_SCAN_WINDOW = '12 hours'
     WS_PO_ACTIVITY_WINDOW = '7 days'
 
+    def cacheable(self, operation_id: int) -> bool:
+        """Would this operation be eligible for a kiosk working set now?"""
+        row = fetch_one(f"""SELECT EXISTS(SELECT 1 FROM operations o
+            JOIN production_orders po ON po.id=o.production_order_id
+            WHERE o.id=%s AND {WS_ELIGIBLE_WHERE}) ok""", (operation_id,))
+        return bool(row and row['ok'])
+
     def working_set(self, kiosk_id: str, station_code: str, capacity: int,
                     since: tuple[int, str] | None, delta: bool = False) -> dict[str, Any]:
         """Server-owned, capacity-bounded, versioned operation working set.
@@ -178,8 +190,9 @@ class OfflineSyncRepository:
         content. History rows are only ever inserted.
         """
         from mesflow.domain import kiosk_working_set as ws
-        # Recency only for the AUTHENTICATED canonical identity (never a raw
-        # header value); its share is capped in select_working_set().
+        # Recency only from scans attributed to this canonical identity by a
+        # verified kiosk token (payload.kiosk_uuid, set by /api/lookup), never
+        # from a raw header; its share is capped in select_working_set().
         devices = (kiosk_id,) if kiosk_id else ()
         # 1) Selection reads (read-only, NO lock). The
         #    per-kiosk advisory lock below only guards manifest bookkeeping.
@@ -190,8 +203,7 @@ class OfflineSyncRepository:
                     FROM operations o
                     JOIN production_orders po ON po.id=o.production_order_id
                     LEFT JOIN parts p ON p.id=o.part_id
-                    WHERE po.status='IN_PROGRESS' AND o.status NOT IN ('COMPLETED','CANCELLED')
-                      AND {STARTABLE_ONLY_O}""", (station_code,))
+                    WHERE {WS_ELIGIBLE_WHERE}""", (station_code,))
                 eligible = cur.fetchall()
                 cur.execute("""SELECT operation_id, extract(epoch FROM max(started_at))::float8 at
                     FROM work_sessions WHERE ended_at IS NULL AND operation_id IS NOT NULL
@@ -199,12 +211,18 @@ class OfflineSyncRepository:
                 active_at = {int(r['operation_id']): float(r['at'] or 0) for r in cur.fetchall()}
                 scanned: dict[int, float] = {}
                 if devices:
+                    # Raw ids this kiosk logs scans under (uuid, legacy device_id)
+                    # keep the (device_uuid, occurred_at) index in play; the
+                    # verified kiosk_uuid decides attribution.
+                    cur.execute("SELECT device_id FROM kiosk_identities WHERE device_uuid=%s", (kiosk_id,))
+                    ident = cur.fetchone()
+                    raw_ids = sorted({kiosk_id, *([str(ident['device_id'])] if ident and ident['device_id'] else [])})
                     cur.execute(f"""SELECT operation_id, extract(epoch FROM max(occurred_at))::float8 at
                         FROM kiosk_events
-                        WHERE device_uuid = ANY(%s) AND event_type='SCAN_OPERATION'
-                          AND operation_id IS NOT NULL
+                        WHERE device_uuid = ANY(%s) AND payload->>'kiosk_uuid' = %s
+                          AND event_type='SCAN_OPERATION' AND operation_id IS NOT NULL
                           AND occurred_at > CURRENT_TIMESTAMP - interval '{self.WS_SCAN_WINDOW}'
-                        GROUP BY operation_id""", (list(devices),))
+                        GROUP BY operation_id""", (raw_ids, kiosk_id))
                     scanned = {int(r['operation_id']): float(r['at']) for r in cur.fetchall()}
                 cur.execute(f"""SELECT o.production_order_id po_id, extract(epoch FROM max(ws.started_at))::float8 at
                     FROM work_sessions ws JOIN operations o ON o.id=ws.operation_id

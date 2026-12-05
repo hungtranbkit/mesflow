@@ -5,6 +5,7 @@ assertion is about rows this test owns or about bounds that hold regardless.
 """
 from __future__ import annotations
 
+import hashlib
 import uuid
 
 import pytest
@@ -20,6 +21,7 @@ URL = f'{BASE_URL}/api/kiosk/offline-snapshot'
 def ws_graph(db):
     suffix = uuid.uuid4().hex[:8].upper()
     g = {'suffix': suffix, 'kiosk': f'WS-KIOSK-{suffix}', 'ops': []}
+    g['headers'] = {'X-Device-ID': g['kiosk']}
     with db.cursor() as cur:
         cur.execute("""INSERT INTO production_orders(code,product,planned_quantity,status)
             VALUES(%s,'SP',100,'IN_PROGRESS') RETURNING id""", (f'ZZ-WS-{suffix}',))
@@ -46,13 +48,32 @@ def ws_graph(db):
         cur.execute("DELETE FROM production_orders WHERE id=%s", (g['po_id'],))
 
 
+def _auth(api, db, g):
+    """Bind the synthetic kiosk (legacy autobind in the test stack) and give
+    it a token, so its lookups count as VERIFIED scans for recency."""
+    r = api.get(URL, headers=g['headers'], timeout=30)
+    assert r.status_code == 200, r.text
+    token = f"ws-token-{g['suffix']}"
+    with db.cursor() as cur:
+        cur.execute("UPDATE kiosk_identities SET token_hash=%s WHERE device_uuid=%s",
+                    (hashlib.sha256(token.encode()).hexdigest(), g['kiosk']))
+        assert cur.rowcount == 1
+    g['headers'] = {'X-Device-ID': g['kiosk'], 'X-Kiosk-Token': token}
+
+
+def _lookup(api, g, qr, headers=None):
+    r = api.get(f'{BASE_URL}/api/lookup', params={'qr': qr}, headers=headers or g['headers'], timeout=30)
+    assert r.status_code == 200, r.text
+    return r
+
+
 def _ws(api, g, capacity, since=None, delta=True):
     params = {'working_set': '1', 'capacity': str(capacity)}
     if delta:
         params['delta'] = '1'
     if since:
         params.update(since_seq=str(since[0]), since_revision=since[1])
-    r = api.get(URL, params=params, headers={'X-Device-ID': g['kiosk']}, timeout=30)
+    r = api.get(URL, params=params, headers=g['headers'], timeout=30)
     assert r.status_code == 200, r.text
     body = r.json()
     assert 'operations' not in body and body['employees'] is not None
@@ -70,6 +91,7 @@ def test_legacy_snapshot_unchanged_without_flag(api, ws_graph):
 
 def test_bounded_versioned_pinned_and_invalidated(api, db, ws_graph):
     g = ws_graph
+    _auth(api, db, g)
     # capacity 8 => recent_scan_cap = 2, so both scans below stay pinned
     first = _ws(api, g, 8)
     assert first['mode'] == 'REPLACE' and len(first['upserts']) <= 8 and first['selected_total'] <= 8
@@ -84,9 +106,7 @@ def test_bounded_versioned_pinned_and_invalidated(api, db, ws_graph):
 
     # Cache miss on the device -> existing online lookup -> server pins it.
     target = g['ops'][29]
-    r = api.get(f'{BASE_URL}/api/lookup', params={'qr': target['qr']},
-                headers={'X-Device-ID': g['kiosk']}, timeout=30)
-    assert r.status_code == 200, r.text
+    _lookup(api, g, target['qr'])
     pinned = _ws(api, g, 8, since)
     assert target['id'] in pinned['order']
     assert any(u['id'] == target['id'] and u['priority'] == 'RECENT_SCAN' for u in pinned['upserts'])
@@ -97,9 +117,7 @@ def test_bounded_versioned_pinned_and_invalidated(api, db, ws_graph):
     # its alias evidence is carried for the device.
     damaged = g['ops'][0]
     projected = damaged['qr'].replace('Ê', '')
-    r = api.get(f'{BASE_URL}/api/lookup', params={'qr': projected},
-                headers={'X-Device-ID': g['kiosk']}, timeout=30)
-    assert r.status_code == 200, r.text
+    _lookup(api, g, projected)
     cur_ws = _ws(api, g, 8, (pinned['seq'], pinned['revision']))
     assert damaged['id'] in cur_ws['order']
 
@@ -142,13 +160,12 @@ def test_replace_only_client_writes_nothing(api, db, ws_graph):
 
 def test_manifest_history_is_bounded(api, db, ws_graph):
     g = ws_graph
+    _auth(api, db, g)
     since = None
     for k in range(12):   # 12 distinct contents -> 12 seqs, only 8 kept
         with db.cursor() as cur:
             cur.execute("UPDATE operations SET name=%s WHERE id=%s", (f'Đổi {k}', g['ops'][0]['id']))
-        r = api.get(f'{BASE_URL}/api/lookup', params={'qr': g['ops'][0]['qr']},
-                    headers={'X-Device-ID': g['kiosk']}, timeout=30)
-        assert r.status_code == 200, r.text
+        _lookup(api, g, g['ops'][0]['qr'])
         body = _ws(api, g, 5, since)
         since = (body['seq'], body['revision'])
     seqs = _manifests(db, g)
@@ -165,6 +182,7 @@ def test_lookup_carries_status_and_server_alias_flags(api, db, ws_graph):
     assert r.status_code == 200, r.text
     op = r.json()['operation']
     assert op['id'] == damaged['id'] and op['status'] == 'PLANNED' and op['po_status'] == 'IN_PROGRESS'
+    assert op['cacheable'] is True
     assert op['alias_flags'] == 0
     # A second row whose CODE equals the damaged label's projection: the
     # projection form is now ambiguous server-wide (bit 2 = 4) for the first.
@@ -183,6 +201,7 @@ def test_lookup_carries_status_and_server_alias_flags(api, db, ws_graph):
         r = api.get(f'{BASE_URL}/api/lookup', params={'qr': damaged['qr']},
                     headers={'X-Device-ID': g['kiosk']}, timeout=30)
         assert r.status_code == 200 and r.json()['operation']['status'] == 'COMPLETED'
+        assert r.json()['operation']['cacheable'] is False         # server verdict, same rule as the working set
     finally:
         with db.cursor() as cur:
             cur.execute("DELETE FROM operations WHERE id=%s", (other,))
@@ -192,6 +211,24 @@ def test_bad_parameters_are_rejected(api, ws_graph):
     for params in ({'working_set': '1'}, {'working_set': '1', 'capacity': '0'},
                    {'working_set': '1', 'capacity': '320', 'delta': '1', 'since_seq': 'x', 'since_revision': 'r'},
                    {'working_set': '1', 'capacity': '320', 'since_seq': '1', 'since_revision': 'abc'},
-                   {'working_set': '1', 'capacity': '320', 'delta': 'yes'}):
-        r = api.get(URL, params=params, headers={'X-Device-ID': ws_graph['kiosk']}, timeout=30)
+                   {'working_set': '1', 'capacity': '320', 'delta': 'yes'},
+                   {'working_set': 'true', 'capacity': '320'}, {'working_set': '2', 'capacity': '320'}):
+        r = api.get(URL, params=params, headers=ws_graph['headers'], timeout=30)
         assert r.status_code == 400 and r.json()['code'] == 'BAD_WORKING_SET_REQUEST'
+
+
+def test_tokenless_or_forged_scans_never_steer_recency(api, db, ws_graph):
+    """/api/lookup is anonymous: a raw X-Device-ID (no token, wrong token, or
+    another kiosk's token) is logged but never pins an op for this kiosk."""
+    g = ws_graph
+    _auth(api, db, g)
+    victim = g['ops'][29]
+    for headers in ({'X-Device-ID': g['kiosk']},
+                    {'X-Device-ID': g['kiosk'], 'X-Kiosk-Token': 'forged'},
+                    {'X-Device-UUID': g['kiosk'], 'X-Kiosk-Token': 'forged'}):
+        _lookup(api, g, victim['qr'], headers=headers)
+    body = _ws(api, g, 8, delta=False)
+    assert not any(u['id'] == victim['id'] and u['priority'] == 'RECENT_SCAN' for u in body['upserts'])
+    _lookup(api, g, victim['qr'])                       # the kiosk itself, token verified
+    body = _ws(api, g, 8, delta=False)
+    assert any(u['id'] == victim['id'] and u['priority'] == 'RECENT_SCAN' for u in body['upserts'])
