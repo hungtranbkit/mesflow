@@ -18,7 +18,7 @@
   - `tests/integration/test_kiosk_offline_sync_identity_scope.py` (8 tests; 6 fail on main e043289 with the production error);
   - `tests/integration/test_kiosk_client_event_scope_migration_pg.py` (2);
   - `tests/test_offline_sync_identity_scope_unit.py` (5).
-- **Not deployed.** No production data repair. The rejected Máy 2 START (14:52:43, op 3582) is NOT replayed: the device dropped it after the reject, so recovering it is an operator decision.
+- **DEPLOYED 2026-12-05 11:07Z** to PRODUCTION_TEST: 71.0.0.404 / abfec2b / sha256:c4937dd0… / 0067, through `deploy-remote-test.sh` with backup `mesflow-pre-404-20261205T110426Z.dump` (restore verified). Rollback: downgrade 0067→0066 with the .404 image first (allowed only while no client_event_id is shared by two kiosks), then the .403 digest. Never roll back the app alone: .403 code needs the old constraint. No production data repair. The rejected Máy 2 START (14:52:43, op 3582) is NOT replayed: the device dropped it after the reject, so recovering it is an operator decision.
 
 ## Latest handoff — "Cần duyệt lại" (kiosk reapproval surfacing), 2026-12-05, branch feat/kiosk-reapproval-surface-20261205, release 71.0.0.403
 - Why: when an ACTIVE kiosk lost its token, every `/api/kiosk/connect` returned an anonymous 403 that nobody saw. ESP #81 now shows CẦN DUYỆT LẠI on the device; this change tells the admin.
