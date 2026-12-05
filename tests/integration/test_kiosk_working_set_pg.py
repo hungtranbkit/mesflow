@@ -29,7 +29,8 @@ def ws_graph(db):
         g['part_id'] = cur.fetchone()['id']
         for k in range(30):
             code = f'WS{suffix}-{k:02d}'
-            qr = f'WF|OP|WS{suffix}-Ê{k:02d}' if k == 0 else f'WF|OP|{code}'   # op 0: damaged legacy label
+            # op 0: damaged legacy label whose projection is NOT its own code
+            qr = f'WF|OP|DMG{suffix}-Ê{k:02d}' if k == 0 else f'WF|OP|{code}'
             cur.execute("""INSERT INTO operations(production_order_id,part_id,code,name,status,qr,sort_order)
                 VALUES(%s,%s,%s,'Công đoạn','PLANNED',%s,%s) RETURNING id""",
                         (g['po_id'], g['part_id'], code, qr, k))
@@ -69,14 +70,15 @@ def test_legacy_snapshot_unchanged_without_flag(api, ws_graph):
 
 def test_bounded_versioned_pinned_and_invalidated(api, db, ws_graph):
     g = ws_graph
-    first = _ws(api, g, 5)
-    assert first['mode'] == 'REPLACE' and len(first['upserts']) <= 5 and first['selected_total'] <= 5
+    # capacity 8 => recent_scan_cap = 2, so both scans below stay pinned
+    first = _ws(api, g, 8)
+    assert first['mode'] == 'REPLACE' and len(first['upserts']) <= 8 and first['selected_total'] <= 8
     assert first['eligible_total'] >= 30 and first['truncated'] is True
     assert [u['n'] for u in first['upserts']] == list(range(1, len(first['upserts']) + 1))
     since = (first['seq'], first['revision'])
 
     # Unchanged resync (reconnect / lost ACK): no instructions, same seq.
-    again = _ws(api, g, 5, since)
+    again = _ws(api, g, 8, since)
     assert again['mode'] in ('UNCHANGED', 'DELTA')  # other tests may move shared rows
     assert again['base_seq'] == first['seq']
 
@@ -85,11 +87,11 @@ def test_bounded_versioned_pinned_and_invalidated(api, db, ws_graph):
     r = api.get(f'{BASE_URL}/api/lookup', params={'qr': target['qr']},
                 headers={'X-Device-ID': g['kiosk']}, timeout=30)
     assert r.status_code == 200, r.text
-    pinned = _ws(api, g, 5, since)
+    pinned = _ws(api, g, 8, since)
     assert target['id'] in pinned['order']
     assert any(u['id'] == target['id'] and u['priority'] == 'RECENT_SCAN' for u in pinned['upserts'])
     assert pinned['seq'] > first['seq'] and pinned['mode'] == 'DELTA'
-    assert len(pinned['order']) <= 5
+    assert len(pinned['order']) <= 8
 
     # Damaged legacy label scanned as its ASCII projection pins too, and
     # its alias evidence is carried for the device.
@@ -98,14 +100,14 @@ def test_bounded_versioned_pinned_and_invalidated(api, db, ws_graph):
     r = api.get(f'{BASE_URL}/api/lookup', params={'qr': projected},
                 headers={'X-Device-ID': g['kiosk']}, timeout=30)
     assert r.status_code == 200, r.text
-    cur_ws = _ws(api, g, 5, (pinned['seq'], pinned['revision']))
+    cur_ws = _ws(api, g, 8, (pinned['seq'], pinned['revision']))
     assert damaged['id'] in cur_ws['order']
 
     # Completion invalidates: explicit COMPLETED removal against the base.
     base = (cur_ws['seq'], cur_ws['revision'])
     with db.cursor() as cur:
         cur.execute("UPDATE operations SET status='COMPLETED' WHERE id=%s", (target['id'],))
-    done = _ws(api, g, 5, base)
+    done = _ws(api, g, 8, base)
     assert {'id': target['id'], 'reason': 'COMPLETED'} in [{k: x[k] for k in ('id', 'reason')} for x in done['removes']]
     assert target['id'] not in done['order']
     assert all(x['n'] < u['n'] for x in done['removes'] for u in done['upserts'])
@@ -113,11 +115,11 @@ def test_bounded_versioned_pinned_and_invalidated(api, db, ws_graph):
     # Reopen brings it back (still recently scanned -> pinned).
     with db.cursor() as cur:
         cur.execute("UPDATE operations SET status='IN_PROGRESS' WHERE id=%s", (target['id'],))
-    reopened = _ws(api, g, 5, (done['seq'], done['revision']))
+    reopened = _ws(api, g, 8, (done['seq'], done['revision']))
     assert target['id'] in {u['id'] for u in reopened['upserts']}
 
     # Unknown base => REPLACE; manifests are append-only history.
-    replace = _ws(api, g, 5, (10_000, 'a' * 20))
+    replace = _ws(api, g, 8, (10_000, 'a' * 20))
     assert replace['mode'] == 'REPLACE' and replace['base_seq'] is None
     seqs = _manifests(db, g)
     assert seqs == list(range(1, len(seqs) + 1)) and 4 <= len(seqs) <= 8
