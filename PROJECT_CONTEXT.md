@@ -1,6 +1,6 @@
 # MESFlow project snapshot — 2026-12-04
 
-## Latest handoff — Firmware & OTA admin page (Deploy Agent integration), 2026-12-05, branch feat/firmware-ota-admin-20261205, draft PR (see below). NOT deployed, no OTA performed
+## Latest handoff — Firmware & OTA admin page (Deploy Agent integration), 2026-12-05, branch feat/firmware-ota-admin-20261205, draft PR #94. NOT deployed, no OTA performed
 - **What:** admin page *Điều hành → Firmware & OTA* (`?page=firmware-ota`, `static/pages/firmware-ota.js`). It shows:
   - the ESP kiosk inventory with readiness;
   - the Deploy Agent firmware catalog;
