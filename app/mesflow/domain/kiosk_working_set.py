@@ -110,7 +110,9 @@ def parse_since(seq_raw: Any, revision_raw: Any) -> tuple[int, str] | None:
     revision = str(revision_raw or '').strip()
     if not seq_text or not revision:
         return None
-    if not seq_text.isdigit() or len(revision) > 64 or not revision.isalnum():
+    # seq is an INTEGER > 0 column: anything outside 1..2**31-1 is malformed (400, never a DB error).
+    if (not seq_text.isascii() or not seq_text.isdigit() or len(seq_text) > 10
+            or not 1 <= int(seq_text) <= 2**31 - 1 or len(revision) > 64 or not revision.isalnum()):
         raise WorkingSetRequestError('since_seq/since_revision are malformed')
     return int(seq_text), revision
 

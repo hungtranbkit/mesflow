@@ -349,3 +349,11 @@ def test_payload_is_bounded_by_capacity_not_by_eligible_total():
     # legacy body measured on the test server (1185 real rows), which the
     # device already parses from PSRAM today.
     assert len(full) < 180_000
+
+
+def test_since_seq_is_bounded_to_the_column_range():
+    for bad in ('0', '2147483648', '9' * 21, '١٢', '-1', '1.0'):
+        with pytest.raises(ws.WorkingSetRequestError):
+            ws.parse_since(bad, 'abc123')
+    assert ws.parse_since('2147483647', 'abc123') == (2147483647, 'abc123')
+    assert ws.parse_since('', 'abc123') is None

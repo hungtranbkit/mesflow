@@ -212,7 +212,9 @@ def test_bad_parameters_are_rejected(api, ws_graph):
                    {'working_set': '1', 'capacity': '320', 'delta': '1', 'since_seq': 'x', 'since_revision': 'r'},
                    {'working_set': '1', 'capacity': '320', 'since_seq': '1', 'since_revision': 'abc'},
                    {'working_set': '1', 'capacity': '320', 'delta': 'yes'},
-                   {'working_set': 'true', 'capacity': '320'}, {'working_set': '2', 'capacity': '320'}):
+                   {'working_set': 'true', 'capacity': '320'}, {'working_set': '2', 'capacity': '320'},
+                   {'working_set': '1', 'capacity': '320', 'delta': '1', 'since_seq': '9' * 21, 'since_revision': 'abc123'},
+                   {'working_set': '1', 'capacity': '320', 'delta': '1', 'since_seq': '0', 'since_revision': 'abc123'}):
         r = api.get(URL, params=params, headers=ws_graph['headers'], timeout=30)
         assert r.status_code == 400 and r.json()['code'] == 'BAD_WORKING_SET_REQUEST'
 
