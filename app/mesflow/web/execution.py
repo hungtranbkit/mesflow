@@ -670,7 +670,23 @@ def kiosk_offline_snapshot():
         body={'device_id':request.headers.get('X-Device-ID','')}
         identity=_require_device_token(_legacy_kiosk_identity(body))
         station=fetch_one("SELECT code FROM stations WHERE id=%s",(identity.get('station_id'),)) if identity.get('station_id') else None
-        return jsonify(ok=True,**OfflineSyncRepository().snapshot(str(identity['device_uuid']),str((station or {}).get('code') or '')))
+        station_code=str((station or {}).get('code') or '')
+        if str(request.args.get('working_set') or '') not in ('','0'):
+            # Opt-in server-owned working set (kiosk_working_set). Legacy
+            # callers never send the flag and get the unchanged snapshot.
+            from mesflow.domain.kiosk_working_set import WorkingSetRequestError,parse_capacity,parse_since
+            try:
+                capacity=parse_capacity(request.args.get('capacity'))
+                since=parse_since(request.args.get('since_seq'),request.args.get('since_revision'))
+            except WorkingSetRequestError as exc:
+                return jsonify(ok=False,error=str(exc),code='BAD_WORKING_SET_REQUEST'),400
+            full=OfflineSyncRepository().snapshot(str(identity['device_uuid']),station_code,include_operations=False)
+            full.pop('operations',None)  # operations live only in working_set
+            full['working_set']=OfflineSyncRepository().working_set(
+                str(identity['device_uuid']),station_code,capacity,since,
+                scan_device_ids=(str(body.get('device_id') or ''),))
+            return jsonify(ok=True,**full)
+        return jsonify(ok=True,**OfflineSyncRepository().snapshot(str(identity['device_uuid']),station_code))
     except Exception as exc:return err(exc)
 
 @bp.get('/kiosk-management/overview')

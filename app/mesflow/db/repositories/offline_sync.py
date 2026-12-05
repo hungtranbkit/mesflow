@@ -116,7 +116,7 @@ class OfflineSyncRepository:
     payload identity, kiosk ordering and offline audit metadata.
     """
 
-    def snapshot(self, kiosk_id: str, station_code: str = '') -> dict[str, Any]:
+    def snapshot(self, kiosk_id: str, station_code: str = '', include_operations: bool = True) -> dict[str, Any]:
         from mesflow.db.connection import fetch_all
         employees = fetch_all("""SELECT id,employee_no,employee_no code,name,qr,active
             FROM employees WHERE active=TRUE ORDER BY employee_no""")
@@ -133,7 +133,8 @@ class OfflineSyncRepository:
         # snapshot chỉ có mã, thiết bị chỉ có thể gửi lại mã, và đường phát lại
         # buộc phải giải một chuỗi có thể đã mơ hồ đi kể từ lúc chụp snapshot.
         # Firmware chưa dùng tới; server sẵn sàng trước.
-        operations = fetch_all(f"""SELECT o.id,o.code,o.name,o.qr,po.code po,p.code part,
+        # Working-set callers get operations from working_set() instead.
+        operations = [] if not include_operations else fetch_all(f"""SELECT o.id,o.code,o.name,o.qr,po.code po,p.code part,
                    %s::text station_code,o.status,po.status po_status
             FROM operations o
             JOIN production_orders po ON po.id=o.production_order_id
@@ -161,6 +162,109 @@ class OfflineSyncRepository:
             'employees': employees,
             'workers': employees,
             'operations': operations,
+        }
+
+    # Recent-activity windows for working-set priority (see kiosk_working_set).
+    WS_SCAN_WINDOW = '12 hours'
+    WS_PO_ACTIVITY_WINDOW = '7 days'
+
+    def working_set(self, kiosk_id: str, station_code: str, capacity: int,
+                    since: tuple[int, str] | None, scan_device_ids: tuple[str, ...] = ()) -> dict[str, Any]:
+        """Server-owned, capacity-bounded, versioned operation working set.
+
+        Opt-in (``?working_set=1``); the legacy ``snapshot()`` is untouched.
+        One transaction under a per-kiosk advisory lock, so two concurrent
+        syncs of one kiosk can never be issued the same ``seq`` for different
+        content. History rows are only ever inserted.
+        """
+        from mesflow.domain import kiosk_working_set as ws
+        devices = tuple(sorted({d for d in (kiosk_id, *scan_device_ids) if d}))
+        with transaction() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('kiosk_working_set:' || %s, 0))", (kiosk_id,))
+                cur.execute(f"""SELECT o.id,o.code,o.name,o.qr,po.code po,p.code part,
+                           %s::text station_code,o.status,po.status po_status,po.id po_id
+                    FROM operations o
+                    JOIN production_orders po ON po.id=o.production_order_id
+                    LEFT JOIN parts p ON p.id=o.part_id
+                    WHERE po.status='IN_PROGRESS' AND o.status NOT IN ('COMPLETED','CANCELLED')
+                      AND {STARTABLE_ONLY_O}""", (station_code,))
+                eligible = cur.fetchall()
+                cur.execute("""SELECT DISTINCT operation_id FROM work_sessions
+                    WHERE ended_at IS NULL AND operation_id IS NOT NULL""")
+                active = {int(r['operation_id']) for r in cur.fetchall()}
+                scanned: dict[int, float] = {}
+                if devices:
+                    cur.execute(f"""SELECT operation_id, extract(epoch FROM max(occurred_at))::float8 at
+                        FROM kiosk_events
+                        WHERE device_uuid = ANY(%s) AND event_type='SCAN_OPERATION'
+                          AND operation_id IS NOT NULL
+                          AND occurred_at > CURRENT_TIMESTAMP - interval '{self.WS_SCAN_WINDOW}'
+                        GROUP BY operation_id""", (list(devices),))
+                    scanned = {int(r['operation_id']): float(r['at']) for r in cur.fetchall()}
+                cur.execute(f"""SELECT o.production_order_id po_id, extract(epoch FROM max(ws.started_at))::float8 at
+                    FROM work_sessions ws JOIN operations o ON o.id=ws.operation_id
+                    WHERE ws.started_at > CURRENT_TIMESTAMP - interval '{self.WS_PO_ACTIVITY_WINDOW}'
+                    GROUP BY o.production_order_id""")
+                po_activity = {int(r['po_id']): float(r['at']) for r in cur.fetchall()}
+                selected = ws.select_working_set(eligible, capacity, active_ids=active,
+                                                 scanned_at=scanned, po_activity_at=po_activity)
+                # Ambiguity is judged against EVERY operation, like the online
+                # resolver -- the kiosk can no longer see the rows we left out.
+                cur.execute("SELECT id,qr,code FROM operations")
+                index = ws.AliasIndex.build(cur.fetchall())
+                for row in selected:
+                    row['alias_flags'] = index.flags(row)
+
+                cur.execute("""SELECT seq,revision,capacity,entries FROM kiosk_working_set_manifests
+                    WHERE kiosk_id=%s ORDER BY seq DESC LIMIT 1""", (kiosk_id,))
+                latest = cur.fetchone()
+                base = None
+                if since is not None:
+                    cur.execute("""SELECT seq,revision,capacity,entries FROM kiosk_working_set_manifests
+                        WHERE kiosk_id=%s AND seq=%s AND revision=%s""", (kiosk_id, since[0], since[1]))
+                    found = cur.fetchone()
+                    if found:
+                        base = ws.Manifest(int(found['seq']), found['revision'], int(found['capacity']),
+                                           tuple((int(i), str(h)) for i, h in found['entries']))
+                eligible_ids = {int(r['id']) for r in eligible}
+                state: dict[int, dict[str, Any]] = {}
+                if base is not None:
+                    gone = [i for i, _ in base.entries if i not in {int(r['id']) for r in selected}]
+                    if gone:
+                        cur.execute(f"""SELECT o.id,o.status,po.status po_status,{STARTABLE_ONLY_O} startable
+                            FROM operations o LEFT JOIN production_orders po ON po.id=o.production_order_id
+                            WHERE o.id = ANY(%s)""", (gone,))
+                        state = {int(r['id']): r for r in cur.fetchall()}
+                entries, revision, instructions = ws.plan(selected, capacity, base=base,
+                                                          eligible_ids=eligible_ids, state=state)
+                if latest and latest['revision'] == revision and int(latest['capacity']) == capacity:
+                    seq = int(latest['seq'])
+                else:
+                    seq = (int(latest['seq']) if latest else 0) + 1
+                    cur.execute("""INSERT INTO kiosk_working_set_manifests
+                        (kiosk_id,seq,revision,capacity,eligible_total,entries)
+                        VALUES(%s,%s,%s,%s,%s,%s)""",
+                        (kiosk_id, seq, revision, capacity, len(eligible), Jsonb([list(e) for e in entries])))
+        ws.number_instructions(instructions)
+        tiers: dict[str, int] = {}
+        for row in selected:
+            tiers[row['priority']] = tiers.get(row['priority'], 0) + 1
+        return {
+            'schema': ws.WS_SCHEMA,
+            'seq': seq,
+            'revision': revision,
+            'base_seq': base.seq if base else None,
+            'base_revision': base.revision if base else None,
+            'requested_base': {'seq': since[0], 'revision': since[1]} if since else None,
+            'capacity': capacity,
+            'eligible_total': len(eligible),
+            'selected_total': len(selected),
+            'truncated': len(eligible) > len(selected),
+            'protected_active_sessions': sum(1 for r in selected if r['priority'] == 'ACTIVE_SESSION'),
+            'priority_counts': tiers,
+            'order': [i for i, _ in entries],
+            **instructions,
         }
 
     def _existing(self, event_id: str):
