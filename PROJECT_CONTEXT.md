@@ -1,6 +1,6 @@
 # MESFlow project snapshot — 2026-12-04
 
-## Latest handoff — Offline-sync idempotency scoped to the kiosk identity (2026-12-05, branch fix/kiosk-idempotency-identity-scope-20261205, migration 0067)
+## Latest handoff — Offline-sync idempotency scoped to the kiosk identity (2026-12-05, branch fix/kiosk-idempotency-identity-scope-20261205, PR #92, release 71.0.0.404, migration 0067)
 - **Root cause (proven on PRODUCTION_TEST, read-only):** Máy 1 (fc0c33a9…) and Máy 2 (0f2d2ad3…) both carry the DEVICE_ID label `ESP32-KIOSK-001`. Firmware builds `client_event_id = <DEVICE_ID>-<counter>`.
   - kiosk_client_events was UNIQUE(client_event_id) globally, and `process_event` looked rows up by client_event_id alone.
   - Máy 2's own sequence went 5 → (6 missing) → 7. Its START `…-0000000006` hit Máy 1's accepted row (session 369) and was refused `IDEMPOTENCY_PAYLOAD_CONFLICT`. Evidence: kiosk_events 2662 OFFLINE_SYNC_REJECTED at 14:52:46. The LCD showed "BI TU CHOI - PO CHUA/DA XONG".
