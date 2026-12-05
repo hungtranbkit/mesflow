@@ -1,6 +1,6 @@
 # MESFlow project snapshot — 2026-12-04
 
-## Latest handoff — Server-owned kiosk offline working set (2026-12-05, branch feat/kiosk-working-set-20261205, PR #89)
+## Latest handoff — Server-owned kiosk offline working set (2026-12-05): PR #89 MERGED (0da2fea), 71.0.0.402 DEPLOYED to VPS PRODUCTION_TEST
 - Why: the -44 incident analysis (ESP #74) showed the legacy snapshot sends every eligible op (1185 of 1246 on the test VPS, about 336 KB) in `po.code,o.code` order, and ESP keeps the first 320. 865 ops were never offline-cacheable.
 - What: an opt-in `GET /api/kiosk/offline-snapshot?working_set=1&capacity=N[&delta=1&since_seq&since_revision]`.
   - Without the flag, or with `0`, the legacy response is unchanged. Any other value is 400 BAD_WORKING_SET_REQUEST.
@@ -23,11 +23,25 @@
   - `tests/integration/test_kiosk_working_set_migration_guard_pg.py`.
   - Standby guard tests updated for a head later than 0064.
 - Full `tests/integration` on the ad-hoc stack (mfws-* containers, default bridge) has a PRE-EXISTING baseline of 80 failed + 34 errors on main b6f2899 (kiosk enrollment/token/standby tests that need the compose test stack). #89 adds no new failure; the set comparison is in `task-artifacts/working-set-review-20261205/`.
-- Review: owner HOLD comments plus 6 rounds of independent Codex inline-diff review. The final round on 30db9e1 gave PASS.
+- `since_seq` must be in 1..2^31-1 (an out-of-range value is a 400, not a DB error). Scan recency reads `kiosk_events.payload_json->>'kiosk_uuid'`; the column is `payload_json`, not `payload`.
+- Review: owner HOLD comments, then 8 rounds of independent Codex inline-diff review; the final round on 50614e2 gave PASS. Merged at exact head b3d029e, which adds only the version sync via `scripts/bump-version.sh`. Never edit VERSION.txt alone: CI fails `VERSION_CONTRACT`.
+- CI:
+  - PR exact-head `test` passed;
+  - main CI 47487860915 succeeded on 0da2fea;
+  - the local canonical `scripts/test/docker-test.sh` (unique `COMPOSE_PROJECT_NAME`) passed in full, including Playwright 626. The 80 + 34 ad-hoc-stack failures do not occur in the compose stack.
+- **Deployed 2026-12-05 ~06:41Z:**
+  - 71.0.0.402 / 0da2fea / `mesflow-app@sha256:6913f73b…` / 0065, on VPS PRODUCTION_TEST (mesflow.net);
+  - backup `~/backups/mesflow-pre-402-20261205T061156Z.dump`, with a copy on Dell;
+  - restore, upgrade/downgrade and both image boots rehearsed;
+  - smoke PASS; lookup is additive only; the manifests table is empty;
+  - receipt: Dell `task-artifacts/mesflow-deploy-402-20261205/RECEIPT.md`. `.env` unchanged (enforcement observe).
+- **Rollback:** preferred is to stay on .402 (inert). Otherwise run `alembic downgrade 0064_local_standby` with the .402 image (empty table, dropped; if it has rows, use `MESFLOW_WORKING_SET_DOWNGRADE=archive`), then switch to the .401 digest `sha256:f4fae6f8…`.
 - Firmware:
-  - ESP #74 was merged at 50c7fe4 BEFORE the later review fixes. Those fixes are in follow-up PR #78 (case-fold + locale-independent UTF-8 collision evidence).
-  - ESP #75 (thin REPLACE-only consumer) is stacked on #78. Not flashed.
-- Deploy notes: the backend is inert for legacy kiosks. Deploy it before any firmware that opts in. Rollback: keep 0065 (inert) and switch the image back; or archive-downgrade, then the old image.
+  - ESP #74, #78 (case-fold + locale-independent collision evidence) and #75 (thin REPLACE-only consumer) are all MERGED; ESP main is 34683ce. CI artifact hugeapp-serial app.bin 1,533,520 B.
+  - **Not flashed.** A flash needs the supported procedure and device preflight.
+- Next:
+  - an authenticated `working_set=1` probe from a real enrolled kiosk once firmware from 34683ce is installed through the supported procedure;
+  - then watch `kiosk_working_set_manifests` (it stays empty for REPLACE-only firmware).
 
 ## Latest handoff — Local Standby OFFLINE acceptance on the real Kimex kiosk laptop (2026-12-04, task dt_766d4852c1df497e)
 - **Branch:** `agent/claude/standby-offline-acceptance-20261204` (base main 8fbc63a). Full report: `standby/docs/OFFLINE-ACCEPTANCE-20261204.md`. Evidence: Dell `task-artifacts/standby-20261204h`.
