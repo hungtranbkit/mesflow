@@ -172,6 +172,23 @@
       }
     },
     {
+      "id": "firmware-ota",
+      "group": "Điều hành",
+      "renderer": "registerPage",
+      "source": "pages/firmware-ota.js",
+      "permission": {
+        "kind": "explicit_grant",
+        "code": "ota.view"
+      },
+      "visibility": "sidebar",
+      "deepLinkParams": [],
+      "canonical": {
+        "screen": "kiosk-admin",
+        "tab": "firmware",
+        "alias": false
+      }
+    },
+    {
       "id": "employee-productivity",
       "group": "Điều hành",
       "renderer": "registerPage",

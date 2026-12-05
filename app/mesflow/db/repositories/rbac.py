@@ -253,6 +253,19 @@ class RBACRepository:
         rows=fetch_all("SELECT 1 AS ok FROM rbac_role_permissions WHERE role_code=%s AND permission_code=%s LIMIT 1",(str(role).lower(),permission))
         return bool(rows)
 
+    def has_explicit_grant(self, role, permission):
+        """True only when rbac_role_permissions holds this exact grant.
+
+        Unlike has_permission() there is NO role bypass (not even 'admin' or
+        'super_admin'): used for device-changing capabilities such as
+        firmware OTA, where access must be visible in the RBAC matrix and
+        revocable per role. Fails closed if the lookup errors."""
+        try:
+            rows=fetch_all("SELECT 1 AS ok FROM rbac_role_permissions WHERE role_code=%s AND permission_code=%s LIMIT 1",(str(role or '').strip().lower(),permission))
+        except Exception:
+            return False
+        return bool(rows)
+
     def matrix(self):
         roles=self.roles(); perms=self.permissions()
         grants=fetch_all("SELECT role_code,permission_code FROM rbac_role_permissions")

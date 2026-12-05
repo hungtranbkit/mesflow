@@ -78,7 +78,8 @@ def _super_admin_pages():
 # --------------------------------------------------------------------- counts
 
 def test_inventory_counts_are_frozen():
-    assert len(SIDEBAR) == 25
+    # 26: + firmware-ota (Firmware & OTA, explicit ota.view grant).
+    assert len(SIDEBAR) == 26
     assert len(HIDDEN) == 9
     assert len(STANDALONE) == 4
 
@@ -137,10 +138,14 @@ def test_overview_renderer_stays_in_pages_overview_js():
 def test_permission_matrix_matches_app_js():
     perms = _page_permission()
     super_admin = _super_admin_pages()
+    explicit = dict(re.findall(r"'([a-z-]+)':'([a-z_.]+)'", APP_JS.split('const EXPLICIT_GRANT_PAGES={', 1)[1].split('}', 1)[0]))
     for page in SIDEBAR + HIDDEN:
         expected = page["permission"]
         if page["id"] in super_admin:
             assert expected == {"kind": "super_admin_role"}, page["id"]
+        elif page["id"] in explicit:
+            # Device-changing areas: explicit RBAC grant, no admin bypass.
+            assert expected == {"kind": "explicit_grant", "code": explicit[page["id"]]}, page["id"]
         elif page["id"] in perms:
             assert expected == {"kind": "permission", "code": perms[page["id"]]}, page["id"]
         else:
@@ -151,7 +156,9 @@ def test_permission_matrix_matches_app_js():
 
 
 def test_permission_gate_is_single_canopenpage():
-    assert "const canOpenPage=(page)=>SUPER_ADMIN_PAGES.has(page)?isSuperAdmin():(!PAGE_PERMISSION[page]||hasPermission(PAGE_PERMISSION[page]));" in APP_JS
+    # Still ONE gate; it now also routes EXPLICIT_GRANT_PAGES (firmware-ota)
+    # to the no-bypass grant check, mirroring RBACRepository.has_explicit_grant().
+    assert "const canOpenPage=(page)=>SUPER_ADMIN_PAGES.has(page)?isSuperAdmin():EXPLICIT_GRANT_PAGES[page]?hasExplicitGrant(EXPLICIT_GRANT_PAGES[page]):(!PAGE_PERMISSION[page]||hasPermission(PAGE_PERMISSION[page]));" in APP_JS
     assert "if(!canOpenPage(id)){content.innerHTML='<div class=\"empty danger\"><b>Không có quyền truy cập</b>" in APP_JS
     # Legacy sidebar still hides what the role cannot open.
     assert "if(!canOpenPage(group.page))continue;" in APP_JS

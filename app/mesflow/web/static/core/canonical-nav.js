@@ -62,6 +62,7 @@
       {id:'operations',label:'Operation',page:'kpi-operations',hiddenLegacy:true}]},
     {id:'kiosk-admin',label:'Trạm kiosk',icon:'kiosk-management',tabs:[
       {id:'stations',label:'Trạm',page:'kiosk-management'},
+      {id:'firmware',label:'Firmware & OTA',page:'firmware-ota'},
       {id:'events',label:'Sự kiện',page:'kiosk-events',hiddenLegacy:true}]},
     {id:'master-data',label:'Danh mục',icon:'employees',tabs:[
       {id:'employees',label:'Nhân viên',page:'employees'},

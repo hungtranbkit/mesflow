@@ -755,7 +755,10 @@
         "firmware",
         "health",
         "action log",
-        "ota"
+        "ota",
+        "firmware & ota",
+        "deploy agent",
+        "nạp firmware"
       ],
       "content": [
         {
@@ -817,6 +820,30 @@
           "items": [
             "Một số môi trường triển khai cho phép thiết bị hoàn toàn mới tự đăng ký khi lần đầu kết nối, thay vì bắt buộc Admin đăng ký tay trước — đây là tính năng tương thích cho hạ tầng Kiosk cũ, chỉ nên bật khi hiểu rõ mặt an toàn của tuỳ chọn này.",
             "Việc đổi/lấy lại token của một trạm đã ACTIVE yêu cầu chứng minh đang giữ đúng token hiện tại của trạm đó; chỉ biết mã định danh công khai của trạm là không đủ để tự cấp token mới."
+          ]
+        },
+        {
+          "type": "h3",
+          "text": "Firmware & OTA"
+        },
+        {
+          "type": "p",
+          "text": "Màn Điều hành → Firmware & OTA cho xem kiosk ESP, firmware đang có trên Deploy Agent và trạng thái OTA của từng thiết bị (Chờ thiết bị, Đang tải, Đang ghi, Khởi động lại, Kiểm tra sau nạp, Thành công, Thất bại). Chỉ tài khoản được cấp RIÊNG quyền ota.* mới thấy màn này; vai trò admin cũng phải có quyền trong ma trận phân quyền."
+        },
+        {
+          "type": "steps",
+          "items": [
+            "Chọn đúng kiosk (mặc định tối đa 1 thiết bị mỗi lần).",
+            "Chọn gói .legacy-ota.zip từ bản build ESP rồi bấm Kiểm tra: MESFlow đối chiếu SHA256, kích thước, version và phần cứng ghi trong firmware.",
+            "Gõ lại version và số thiết bị để xác nhận, rồi bấm Tạo job OTA. Máy chủ tắt OTA thì chỉ kiểm tra được, không tạo job.",
+            "Theo dõi trạng thái từng thiết bị; huỷ job không ngắt thiết bị đang ghi."
+          ]
+        },
+        {
+          "type": "list",
+          "items": [
+            "Mọi lần tạo job, bị từ chối, lỗi hoặc huỷ đều ghi Nhật ký nghiệp vụ (firmware_ota) kèm mã đối chiếu.",
+            "Trình duyệt không bao giờ giữ khoá của Deploy Agent; MESFlow gọi Agent từ phía máy chủ."
           ]
         }
       ]

@@ -1,0 +1,161 @@
+"""Server-side client for the Deploy Agent ESP OTA admin API.
+
+Authorization flow (docs/FIRMWARE_OTA_ADMIN.md):
+
+  browser --(MESFlow session cookie + explicit ota.* RBAC grant)--> MESFlow
+  MESFlow --(Authorization: Bearer MESFLOW_DEPLOY_AGENT_TOKEN, server-to-server)--> Deploy Agent
+
+The Agent token is read from the MESFlow server environment only. It is never
+returned to the browser, written to audit/action logs, or included in error
+messages. The browser never talks to the Agent's OTA API directly and never
+needs an Agent login.
+
+Every Agent response is reduced to an allowlist of fields before it leaves
+this module (the Agent's firmware rows carry a server filesystem path, for
+example, which the browser has no business seeing).
+
+Configuration (read per call so tests and operators can change it without
+re-importing Settings):
+
+  MESFLOW_DEPLOY_AGENT_OTA_URL   base URL; falls back to MESFLOW_DEPLOY_AGENT_URL
+  MESFLOW_DEPLOY_AGENT_TOKEN     shared OTA admin token (same variable the Agent reads)
+  MESFLOW_DEPLOY_AGENT_OTA_TIMEOUT_SECONDS  default 10
+"""
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+import uuid
+from typing import Any, Callable
+from urllib.parse import quote
+
+DEVICE_STATES = ("PENDING", "DOWNLOADING", "FLASHING", "REBOOTING", "HEALTHCHECK", "SUCCESS", "FAILED")
+OPEN_DEVICE_STATES = frozenset(DEVICE_STATES) - {"SUCCESS", "FAILED"}
+
+_FIRMWARE_FIELDS = ("id", "version", "hardware_model", "filename", "size", "sha256", "created_at")
+_JOB_FIELDS = ("id", "firmware_id", "created_at", "status", "version", "hardware_model", "filename", "size", "sha256")
+_JOB_DEVICE_FIELDS = ("id", "job_id", "kiosk_id", "status", "error", "updated_at")
+_AGENT_DEVICE_FIELDS = ("kiosk_id", "kiosk_name", "hardware_model", "firmware_version", "firmware_build", "online", "updated_at")
+
+
+class DeployAgentError(RuntimeError):
+    """``code`` is safe to show; ``status`` is the HTTP status MESFlow returns."""
+
+    def __init__(self, code: str, status: int = 502, detail: str = ""):
+        super().__init__(code)
+        self.code = code
+        self.status = status
+        self.detail = detail
+
+
+def _pick(row: Any, fields) -> dict:
+    row = row if isinstance(row, dict) else {}
+    return {k: row.get(k) for k in fields if k in row}
+
+
+def sanitize_firmware(row) -> dict:
+    return _pick(row, _FIRMWARE_FIELDS)
+
+
+def sanitize_job(row) -> dict:
+    job = _pick(row, _JOB_FIELDS)
+    devices = row.get("devices") if isinstance(row, dict) else None
+    job["devices"] = [_pick(d, _JOB_DEVICE_FIELDS) for d in (devices or []) if isinstance(d, dict)]
+    return job
+
+
+def sanitize_agent_device(row) -> dict:
+    return _pick(row, _AGENT_DEVICE_FIELDS)
+
+
+def config() -> dict:
+    base = (os.environ.get("MESFLOW_DEPLOY_AGENT_OTA_URL") or os.environ.get("MESFLOW_DEPLOY_AGENT_URL") or "").strip().rstrip("/")
+    try:
+        timeout = float(os.environ.get("MESFLOW_DEPLOY_AGENT_OTA_TIMEOUT_SECONDS") or 10)
+    except ValueError:
+        timeout = 10.0
+    return {"base_url": base, "token_configured": bool((os.environ.get("MESFLOW_DEPLOY_AGENT_TOKEN") or "").strip()),
+            "timeout": max(1.0, min(timeout, 60.0))}
+
+
+Opener = Callable[[urllib.request.Request, float], tuple[int, bytes]]
+
+
+def _default_opener(req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:  # noqa: S310 - fixed server-side URL
+            return int(response.status), response.read(4 * 1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), exc.read(64 * 1024)
+
+
+class DeployAgentOtaClient:
+    def __init__(self, opener: Opener | None = None):
+        self._opener = opener or _default_opener
+
+    # -- transport ---------------------------------------------------------
+    def _request(self, method: str, path: str, *, body: bytes | None = None, content_type: str = "") -> dict:
+        cfg = config()
+        token = (os.environ.get("MESFLOW_DEPLOY_AGENT_TOKEN") or "").strip()
+        if not cfg["base_url"] or not token:
+            raise DeployAgentError("DEPLOY_AGENT_NOT_CONFIGURED", 503)
+        req = urllib.request.Request(cfg["base_url"] + path, data=body, method=method)
+        req.add_header("Authorization", "Bearer " + token)
+        req.add_header("Accept", "application/json")
+        req.add_header("X-Deploy-Client", "mesflow-firmware-ota")
+        if content_type:
+            req.add_header("Content-Type", content_type)
+        try:
+            status, raw = self._opener(req, cfg["timeout"])
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise DeployAgentError("DEPLOY_AGENT_UNREACHABLE", 503, type(exc).__name__) from None
+        try:
+            payload = json.loads((raw or b"{}").decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise DeployAgentError("DEPLOY_AGENT_BAD_RESPONSE", 502, f"HTTP {status}") from None
+        if not isinstance(payload, dict):
+            raise DeployAgentError("DEPLOY_AGENT_BAD_RESPONSE", 502, f"HTTP {status}")
+        if status in (401, 403):
+            # Never echo anything about the token itself.
+            raise DeployAgentError("DEPLOY_AGENT_AUTH_FAILED", 502)
+        if status >= 400 or payload.get("ok") is False:
+            code = str(payload.get("error") or f"DEPLOY_AGENT_HTTP_{status}")[:80]
+            mapped = 404 if status == 404 else 409 if status == 409 else 400 if status == 400 else 502
+            raise DeployAgentError(code, mapped)
+        return payload
+
+    # -- read --------------------------------------------------------------
+    def list_firmware(self) -> list[dict]:
+        return [sanitize_firmware(x) for x in self._request("GET", "/api/esp-ota/firmware").get("items") or []]
+
+    def list_jobs(self) -> list[dict]:
+        return [sanitize_job(x) for x in self._request("GET", "/api/esp-ota/jobs").get("items") or []]
+
+    def get_job(self, job_id: str) -> dict:
+        return sanitize_job(self._request("GET", "/api/esp-ota/status/" + quote(job_id, safe="")).get("job") or {})
+
+    def list_devices(self) -> list[dict]:
+        return [sanitize_agent_device(x) for x in self._request("GET", "/api/esp-ota/devices").get("items") or []]
+
+    # -- write -------------------------------------------------------------
+    def cancel_job(self, job_id: str) -> dict:
+        return sanitize_job(self._request("POST", "/api/esp-ota/jobs/" + quote(job_id, safe="") + "/cancel",
+                                          body=b"{}", content_type="application/json").get("job") or {})
+
+    def upload_and_create_job(self, raw: bytes, filename: str, kiosk_ids: list[str]) -> dict:
+        """The Agent stores the package and creates ONE job for exactly
+        ``kiosk_ids`` in a single call (there is no separate create-job API)."""
+        boundary = "mesflow-" + uuid.uuid4().hex
+        safe_name = "".join(c for c in filename if c.isalnum() or c in "._+-")[:160] or "firmware.zip"
+        parts = [
+            (f'--{boundary}\r\nContent-Disposition: form-data; name="kiosk_ids"\r\n\r\n'
+             + json.dumps(list(kiosk_ids)) + "\r\n").encode(),
+            (f'--{boundary}\r\nContent-Disposition: form-data; name="firmware"; filename="{safe_name}"\r\n'
+             "Content-Type: application/zip\r\n\r\n").encode() + raw + b"\r\n",
+            f"--{boundary}--\r\n".encode(),
+        ]
+        payload = self._request("POST", "/api/esp-ota/upload", body=b"".join(parts),
+                                content_type=f"multipart/form-data; boundary={boundary}")
+        return {"firmware": sanitize_firmware(payload.get("firmware")), "job": sanitize_job(payload.get("job") or {})}
