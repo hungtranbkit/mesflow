@@ -249,6 +249,18 @@ def test_an_echoed_token_is_redacted_from_every_agent_field(agent_env):
     assert TOKEN not in json.dumps(jobs) + json.dumps(one)
     assert jobs[0]["devices"][0]["error"] == "auth [redacted]"
 
+
+def test_a_json_escaped_token_is_redacted_too(agent_env):
+    escaped = "".join(f"\\u{ord(c):04x}" for c in TOKEN)
+    raw = ('{"ok":true,"items":[{"id":"j1","status":"FAILED","devices":[{"kiosk_id":"B81F","status":"FAILED","error":"x %s"}]}]}' % escaped).encode()
+    assert TOKEN.encode() not in raw
+    jobs = DeployAgentOtaClient(Recorder([(200, raw)])).list_jobs()
+    assert TOKEN not in json.dumps(jobs) and jobs[0]["devices"][0]["error"] == "x [redacted]"
+    err_raw = ('{"ok":false,"error":"%s"}' % escaped).encode()
+    with pytest.raises(DeployAgentError) as err:
+        DeployAgentOtaClient(Recorder([(409, err_raw)])).list_jobs()
+    assert err.value.code == "DEPLOY_AGENT_HTTP_409" and TOKEN not in repr(err.value.__dict__)
+
 # -- approval routes (mock Agent, mock DB; existing permission_required) --------------------
 class FakeAgent:
     def __init__(self):

@@ -114,6 +114,16 @@ def config() -> dict:
 Opener = Callable[[urllib.request.Request, float], tuple[int, bytes]]
 
 
+def _redact(value, secret: str):
+    if isinstance(value, str):
+        return value.replace(secret, "[redacted]") if secret and secret in value else value
+    if isinstance(value, list):
+        return [_redact(v, secret) for v in value]
+    if isinstance(value, dict):
+        return {_redact(k, secret): _redact(v, secret) for k, v in value.items()}
+    return value
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """urllib would follow a redirect and re-send the Authorization header to
     the new location. The Agent API never redirects, so a 3xx is surfaced as
@@ -160,15 +170,15 @@ class DeployAgentOtaClient:
             raise DeployAgentError("DEPLOY_AGENT_AUTH_FAILED", 502)
         if 300 <= status < 400:
             raise DeployAgentError("DEPLOY_AGENT_REDIRECT_REFUSED", 502)
-        if raw and token.encode() in raw:
-            # The Agent should never echo its credential; if anything in a
-            # response (job/device error text included) does, it is redacted
-            # before it can reach the browser or audit_logs.
-            raw = raw.replace(token.encode(), b"[redacted]")
         try:
             payload = json.loads((raw or b"{}").decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise DeployAgentError("DEPLOY_AGENT_BAD_RESPONSE", 502, f"HTTP {status}") from None
+        # The Agent should never echo its credential. If any decoded string
+        # (keys included, JSON \u-escapes already resolved) contains it, it is
+        # redacted before the error code or any field is read, so it cannot
+        # reach the browser or audit_logs.
+        payload = _redact(payload, token)
         if not isinstance(payload, dict):
             raise DeployAgentError("DEPLOY_AGENT_BAD_RESPONSE", 502, f"HTTP {status}")
         if status >= 400 or payload.get("ok") is False:
