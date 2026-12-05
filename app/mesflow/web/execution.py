@@ -563,10 +563,15 @@ def legacy_kiosk_bind():
                     logging.getLogger(__name__).warning(
                         'MESFLOW_ALLOW_LEGACY_UNAUTHENTICATED_REBIND=1: rebinding ACTIVE device_uuid=%s with no proof of its current token', device)
                 else:
-                    raise PermissionDeniedError(
-                        f"Kiosk '{device}' đã kích hoạt -- cần đúng kiosk token hiện tại để rebind/đổi trạm. "
-                        "Nếu mất token, quản trị viên phải cấp lại qua /kiosk-management."
-                    )
+                    # Explicit code for firmware (ESP #81); the message text is
+                    # unchanged so older firmware that matches on it still works.
+                    # The refusal is unauthenticated: record only a rate-limited
+                    # hint for admins, never a state change.
+                    try:KioskRepository().record_refused_bind(device)
+                    except Exception:logging.getLogger(__name__).warning('could not record refused bind hint for %s',device,exc_info=True)
+                    return jsonify(ok=False,error='KIOSK_REAPPROVAL_REQUIRED',
+                                   message=f"Kiosk '{device}' đã kích hoạt -- cần đúng kiosk token hiện tại để rebind/đổi trạm. "
+                                           "Nếu mất token, quản trị viên phải cấp lại qua /kiosk-management."),403
         row,token=KioskRepository().bind_legacy(body,request.remote_addr or '')
         station = KioskRepositoryLookup.station(str(body.get('station_code') or '')) if body.get('station_code') else None
         generation=ServerGenerationRepository().current()
@@ -750,10 +755,18 @@ def kiosk_management_rename(identity_id):
 def kiosk_management_status(identity_id):
     try:
         _require_same_origin_json()
-        body=request.get_json(silent=True) or {}; row=KioskRepository().set_status(identity_id,body.get('status'),body.get('station_id'))
-        AuditRepository().log(str(session.get('username','')),'KIOSK_STATUS_CHANGE','kiosk_identity',str(identity_id),
-                              {'status':row.get('status'),'previous_status':row.get('previous_status'),'station_id':body.get('station_id'),
-                               'token_revoked':row.get('token_revoked'),'device_uuid':row.get('device_uuid')})
+        body=request.get_json(silent=True) or {}
+        # Optional, audit-only: why the admin acted ("Cần duyệt lại" hint).
+        reason=str(body.get('reason') or '').strip().upper()
+        if reason not in ('','REAPPROVAL_REQUIRED'):
+            raise ValueError('reason không hợp lệ')
+        row=KioskRepository().set_status(identity_id,body.get('status'),body.get('station_id'))
+        detail={'status':row.get('status'),'previous_status':row.get('previous_status'),'station_id':body.get('station_id'),
+                'token_revoked':row.get('token_revoked'),'device_uuid':row.get('device_uuid')}
+        if reason:
+            detail.update(reason=reason,refused_bind_at=str(row.get('previous_refused_bind_at') or ''),
+                          refused_bind_count=row.get('previous_refused_bind_count') or 0)
+        AuditRepository().log(str(session.get('username','')),'KIOSK_STATUS_CHANGE','kiosk_identity',str(identity_id),detail)
         row.pop('token_hash',None); row.pop('enroll_secret_hash',None)
         return jsonify(ok=True,item=row)
     except Exception as exc:return err(exc)

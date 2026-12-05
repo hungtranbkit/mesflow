@@ -4234,3 +4234,5 @@ body[data-page="dashboard"] .op-card-fact>b{
   .btn.mini.kd-copy{min-height:44px;min-width:88px}
 }
 .kd-note{color:var(--muted);font-size:12px}
+
+.kiosk-reapproval-hint{display:grid;gap:3px;margin:10px 0;padding:9px;border-radius:var(--radius-panel);background:#fff7ed;border:1px solid #fdba74;color:#9a3412;font-size:13px}.kiosk-reapproval-hint small{color:#9a3412}.kiosk-reapproval-banner{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0 0 12px;padding:10px 12px;border-radius:var(--radius-panel);background:#fff7ed;border:1px solid #fdba74;color:#9a3412}.kiosk-reapproval-banner .btn.mini{margin-top:0}

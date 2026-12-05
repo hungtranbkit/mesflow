@@ -2315,6 +2315,14 @@ function kioskDisplayLabel(kiosk){
   const name=kiosk.device_name&&kiosk.device_name!==kiosk.device_uuid?kiosk.device_name:'Kiosk',number=kioskDisplayNumber(kiosk);
   return number?name+' · '+number:name;
 }
+// "Cần duyệt lại" hint: the server saw this ACTIVE kiosk's bind refused (no
+// current token). The signal is unauthenticated, so the UI only informs; the
+// admin acts explicitly through "Đặt Chờ duyệt lại" (existing PENDING flow).
+function kioskReapprovalHint(kiosk){
+  if(!kiosk.reapproval_hint)return '';
+  const uuid=String(kiosk.device_uuid||''),mac=kiosk.reported_mac||kiosk.usb_provision_mac||'';
+  return `<div class="kiosk-reapproval-hint"><b>Cần duyệt lại</b><span>Bị từ chối kết nối ${Number(kiosk.refused_bind_count||1)} lần · gần nhất ${kiosk.last_refused_bind_at?fmt(kiosk.last_refused_bind_at):'—'}</span><span>Mã máy ${esc(uuid.slice(0,8))}…${mac?` · MAC ${esc(mac)}`:''}</span><small>Tín hiệu chưa xác thực: kiểm tra màn hình máy hiện CẦN DUYỆT LẠI, rồi bấm Đặt Chờ duyệt lại và duyệt mã 6 ký tự.</small></div>`;
+}
 function kioskIdentityDetails(kiosk){
   // Device details (SSID, RSSI, MAC, IP, firmware, server origin...) live in
   // pages/kiosk-details.js; this fallback only runs if that file failed to load.
@@ -2326,8 +2334,8 @@ async function renderKioskManagement(){
   title.textContent='Quản lý trạm Kiosk';subtitle.textContent='Đăng ký thiết bị, theo dõi online/offline, action log và lỗi theo từng trạm';
   content.innerHTML=`<div class="page-shell">
   <div class="page-header"><div id="kmSummary" class="daily-kpis kiosk-kpis"></div><div class="page-header-actions"><button class="btn" id="kmReload">Làm mới</button></div></div>
-  ${MFUI.filterBar({content:'<label><span>Tìm nhanh</span><input id="kmSearch" placeholder="Tìm mã máy, tên, trạm, IP, firmware..."></label><label><span>Trạng thái</span><select id="kmState"><option value="">Tất cả trạng thái</option><option value="online">Online</option><option value="offline">Offline</option><option value="error">Có lỗi</option><option value="PENDING">Chờ duyệt</option><option value="DISABLED">Đã khóa</option></select></label>'})}
-  <section class="content-panel"><div class="content-panel-head"><div><h3>Kiosk theo bộ lọc</h3></div></div><div class="content-panel-body" id="kmList">Đang tải...</div></section>
+  ${MFUI.filterBar({content:'<label><span>Tìm nhanh</span><input id="kmSearch" placeholder="Tìm mã máy, tên, trạm, IP, firmware..."></label><label><span>Trạng thái</span><select id="kmState"><option value="">Tất cả trạng thái</option><option value="reapproval">Cần duyệt lại</option><option value="online">Online</option><option value="offline">Offline</option><option value="error">Có lỗi</option><option value="PENDING">Chờ duyệt</option><option value="DISABLED">Đã khóa</option></select></label>'})}
+  <section class="content-panel"><div class="content-panel-head"><div><h3>Kiosk theo bộ lọc</h3></div></div><div id="kmReapproval"></div><div class="content-panel-body" id="kmList">Đang tải...</div></section>
   <div class="panel" id="kmDetail"><div class="empty">Chọn một kiosk để xem action timeline.</div></div>
 </div>`;
   let data={kiosks:[]},selectedDevice='';
@@ -2337,8 +2345,8 @@ async function renderKioskManagement(){
     // Prefer the permanent machine number; retain station/name searching
     // when a numeric query has no exact machine-number match.
     let rows=exact.length?exact:kiosks.filter(x=>JSON.stringify(x).toLowerCase().includes(q));
-    if(f==='online')rows=rows.filter(x=>x.online);else if(f==='offline')rows=rows.filter(x=>!x.online);else if(f==='error')rows=rows.filter(x=>Number(x.open_error_count||0)>0||x.last_error);else if(f)rows=rows.filter(x=>x.status===f);
-    document.getElementById('kmList').innerHTML=rows.length?`<div class="kiosk-grid">${rows.map(x=>`<article class="kiosk-card ${x.online?'online':'offline'} ${x.open_error_count||x.offline_conflict_count?'has-error':''}" data-device="${esc(x.device_uuid)}"><div class="kiosk-card-head"><div><b class="kiosk-device-label">${esc(kioskDisplayLabel(x))}</b></div><span class="badge ${x.online?'ok':'muted'}">${x.online?'Online':'Offline'}</span>${x.generation_stale?'<span class="badge warn" title="Chưa đối chiếu (DR reconciliation) với generation hiện tại của server">Đang đối chiếu DR</span>':''}</div><div class="kiosk-meta"><span>Trạm: <b>${esc(x.station_code||'Chưa gán')}</b></span><span>UI: ${esc(x.ui_state||'UNKNOWN')}</span><span>Chờ đồng bộ: ${x.queue_size||0}</span><span>Đã đồng bộ offline: ${x.offline_synced_count||0}</span><span>Xung đột offline: ${x.offline_conflict_count||0}</span><span>Trùng lặp (replay): ${x.duplicate_replay_count||0}</span><span>Sequence gần nhất: ${x.last_sequence_received||0}</span><span>Replay sau DR: ${x.reconcile_replay_count||0}</span><span>Lần đồng bộ cuối: ${x.last_offline_sync_at?fmt(x.last_offline_sync_at):'—'}</span></div>${kioskIdentityDetails(x)}${x.last_error?`<div class="kiosk-last-error">${esc(x.last_error)}</div>`:''}<footer><small>Heartbeat ${x.last_heartbeat_at?fmt(x.last_heartbeat_at):'chưa có'}</small><b>${x.open_error_count||0} lỗi mở</b>${x.status==='PENDING'&&x.enrollment_code?`<button class="btn mini primary" type="button" data-enroll="${Number(x.id)}" data-code="${esc(x.enrollment_code)}" data-requested="${esc(x.enroll_station_code||'')}" data-device="${esc(x.device_uuid)}">${x.enrollment_window_open?'Đã duyệt · chờ kiosk nhận':'Duyệt đăng ký'} · ${esc(x.enrollment_code)}</button>`:''}${x.status==='PENDING'?`<button class="btn mini primary" type="button" data-usb-provision="${Number(x.id)}" data-device="${esc(x.device_uuid)}">Nạp tự động qua USB</button>`:''}${x.status==='ACTIVE'&&!/^WEB-/i.test(x.device_uuid||'')?`<button class="btn mini danger" type="button" data-reenroll="${Number(x.id)}" data-device="${esc(x.device_uuid)}">Thu hồi &amp; đăng ký lại</button><button class="btn mini" type="button" data-lock-kiosk="${Number(x.id)}" data-device="${esc(x.device_uuid)}">Khóa</button>`:''}<button class="btn mini" type="button" data-rename-kiosk="${Number(x.id)}">Đổi tên</button>${/^WEB-/i.test(x.device_uuid||'')?`<button class="btn mini" type="button" data-issue-token="${Number(x.id)}" data-station="${x.station_id||''}" data-device="${esc(x.device_uuid)}">Cấp token</button>`:''}</footer></article>`).join('')}</div>`:'<div class="empty">Không có kiosk phù hợp.</div>';
+    if(f==='reapproval')rows=rows.filter(x=>x.reapproval_hint);else if(f==='online')rows=rows.filter(x=>x.online);else if(f==='offline')rows=rows.filter(x=>!x.online);else if(f==='error')rows=rows.filter(x=>Number(x.open_error_count||0)>0||x.last_error);else if(f)rows=rows.filter(x=>x.status===f);
+    document.getElementById('kmList').innerHTML=rows.length?`<div class="kiosk-grid">${rows.map(x=>`<article class="kiosk-card ${x.online?'online':'offline'} ${x.open_error_count||x.offline_conflict_count?'has-error':''}" data-device="${esc(x.device_uuid)}"><div class="kiosk-card-head"><div><b class="kiosk-device-label">${esc(kioskDisplayLabel(x))}</b></div><span class="badge ${x.online?'ok':'muted'}">${x.online?'Online':'Offline'}</span>${x.generation_stale?'<span class="badge warn" title="Chưa đối chiếu (DR reconciliation) với generation hiện tại của server">Đang đối chiếu DR</span>':''}${x.reapproval_hint?'<span class="badge danger">Cần duyệt lại</span>':''}</div>${kioskReapprovalHint(x)}<div class="kiosk-meta"><span>Trạm: <b>${esc(x.station_code||'Chưa gán')}</b></span><span>UI: ${esc(x.ui_state||'UNKNOWN')}</span><span>Chờ đồng bộ: ${x.queue_size||0}</span><span>Đã đồng bộ offline: ${x.offline_synced_count||0}</span><span>Xung đột offline: ${x.offline_conflict_count||0}</span><span>Trùng lặp (replay): ${x.duplicate_replay_count||0}</span><span>Sequence gần nhất: ${x.last_sequence_received||0}</span><span>Replay sau DR: ${x.reconcile_replay_count||0}</span><span>Lần đồng bộ cuối: ${x.last_offline_sync_at?fmt(x.last_offline_sync_at):'—'}</span></div>${kioskIdentityDetails(x)}${x.last_error?`<div class="kiosk-last-error">${esc(x.last_error)}</div>`:''}<footer><small>Heartbeat ${x.last_heartbeat_at?fmt(x.last_heartbeat_at):'chưa có'}</small><b>${x.open_error_count||0} lỗi mở</b>${x.status==='PENDING'&&x.enrollment_code?`<button class="btn mini primary" type="button" data-enroll="${Number(x.id)}" data-code="${esc(x.enrollment_code)}" data-requested="${esc(x.enroll_station_code||'')}" data-device="${esc(x.device_uuid)}">${x.enrollment_window_open?'Đã duyệt · chờ kiosk nhận':'Duyệt đăng ký'} · ${esc(x.enrollment_code)}</button>`:''}${x.status==='ACTIVE'&&!/^WEB-/i.test(x.device_uuid||'')?`<button class="btn mini danger" type="button" data-reenroll="${Number(x.id)}" data-device="${esc(x.device_uuid)}"${x.reapproval_hint?' data-reason="REAPPROVAL_REQUIRED"':''}>${x.reapproval_hint?'Đặt Chờ duyệt lại':'Thu hồi &amp; đăng ký lại'}</button><button class="btn mini" type="button" data-lock-kiosk="${Number(x.id)}" data-device="${esc(x.device_uuid)}">Khóa</button>`:''}<button class="btn mini" type="button" data-rename-kiosk="${Number(x.id)}">Đổi tên</button>${/^WEB-/i.test(x.device_uuid||'')?`<button class="btn mini" type="button" data-issue-token="${Number(x.id)}" data-station="${x.station_id||''}" data-device="${esc(x.device_uuid)}">Cấp token</button>`:''}</footer></article>`).join('')}</div>`:'<div class="empty">Không có kiosk phù hợp.</div>';
     document.querySelectorAll('.kiosk-card').forEach(el=>el.onclick=()=>show(el.dataset.device));
     document.querySelectorAll('.kiosk-identity-details').forEach(el=>el.onclick=e=>e.stopPropagation());
     // stopPropagation: the whole card is a click target for the timeline.
@@ -2347,7 +2355,6 @@ async function renderKioskManagement(){
     document.querySelectorAll('[data-lock-kiosk]').forEach(b=>b.onclick=e=>{e.stopPropagation();lockKiosk(b.dataset)});
     document.querySelectorAll('[data-enroll]').forEach(b=>b.onclick=e=>{e.stopPropagation();approveKioskEnrollment(b.dataset)});
     document.querySelectorAll('[data-rename-kiosk]').forEach(b=>b.onclick=e=>{e.stopPropagation();renameKiosk(b.dataset.renameKiosk)});
-    document.querySelectorAll('[data-usb-provision]').forEach(b=>b.onclick=e=>{e.stopPropagation();usbProvisionKiosk(b.dataset.usbProvision,b.dataset.device)});
   };
 
   const renameKiosk=identityId=>{
@@ -2382,39 +2389,6 @@ async function renderKioskManagement(){
     requestAnimationFrame(()=>{if(field.isConnected){field.focus();field.select();}});
   };
 
-  const usbProvisionKiosk=async(identityId,deviceUuid)=>{
-    if(!window.isSecureContext||!navigator.serial)return alert('Cần Chrome/Edge trên HTTPS có hỗ trợ USB Serial.');
-    let port,reader,writer,readTask,maintenanceEntered=false,lines=[],waiters=[],buffer='';
-    const settle=()=>{for(const w of waiters){const i=lines.findIndex(w.test);if(i>=0){const line=lines.splice(i,1)[0];w.done=true;clearTimeout(w.timer);w.resolve(line)}}waiters=waiters.filter(w=>!w.done)};
-    try{
-      // requestPort must run from this user gesture: browser permission is the
-      // physical-presence check. No secret or device token is read by JS.
-      port=await navigator.serial.requestPort();await port.open({baudRate:115200});
-      reader=port.readable.getReader();writer=port.writable.getWriter();
-      readTask=(async()=>{const decoder=new TextDecoder();try{while(true){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let n;while((n=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,n).replace(/\r$/,'');buffer=buffer.slice(n+1);lines.push(line);settle()}}}catch(_){}})();
-      const waitLine=(test,ms=10000)=>new Promise((resolve,reject)=>{const i=lines.findIndex(test);if(i>=0)return resolve(lines.splice(i,1)[0]);const w={test,resolve,reject,done:false};w.timer=setTimeout(()=>{w.done=true;reject(new Error('USB response timed out'))},ms);waiters.push(w)});
-      const send=async text=>{await writer.write(new TextEncoder().encode(text+'\n'))};
-      await send('maintenance confirm');
-      await waitLine(x=>x.includes('[MAINT] USB maintenance confirm'),12000);
-      maintenanceEntered=true;
-      const challenge=await api(`/api/kiosk-management/${Number(identityId)}/usb-enrollment/challenge`,{method:'POST',body:JSON.stringify({})});
-      if(challenge.device_uuid!==deviceUuid)throw new Error('Server challenge returned a different kiosk identity.');
-      await send(`usb-provision-proof ${challenge.challenge}`);
-      const line=await waitLine(x=>x.startsWith('MESFLOW_USB_PROOF:'),12000);
-      const proof=JSON.parse(line.slice('MESFLOW_USB_PROOF:'.length));
-      if(proof.device_uuid!==deviceUuid)throw new Error('USB device UUID does not match the selected PENDING record.');
-      const result=await api(`/api/kiosk-management/${Number(identityId)}/usb-enrollment/complete`,{method:'POST',body:JSON.stringify({...proof,challenge:challenge.challenge})});
-      await send(`usb-provision-commit ${result.device_id}`);
-      await waitLine(x=>x===`[USB-PROVISION] DEVICE_ID_SAVED ${result.device_id}`,10000);
-      await send('maintenance exit');
-      let active=false;
-      for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,1500));const state=await api('/api/kiosk-management/overview');const row=(state.kiosks||[]).find(x=>x.device_uuid===deviceUuid);if(row?.status==='ACTIVE'){active=true;break}}
-      if(active){toast(`Đã nạp ${result.device_id}; server xác nhận ACTIVE.`);await load()}
-      else {alert(`USB proof hợp lệ, cửa sổ claim đã mở cho ${result.device_id}; server vẫn chưa xác nhận ACTIVE. Kiosk cần online để tự nhận token.`);await load()}
-    }catch(err){alert(`Không hoàn tất enrollment USB: ${err.message}`)}
-    finally{if(maintenanceEntered)try{if(writer)await writer.write(new TextEncoder().encode('maintenance exit\n'))}catch(_){}try{if(reader)await reader.cancel()}catch(_){}try{if(writer)await writer.close()}catch(_){}try{if(reader)reader.releaseLock()}catch(_){}try{if(port)await port.close()}catch(_){}if(readTask)await Promise.race([readTask,new Promise(r=>setTimeout(r,500))])}
-  };
-
   // Hardware kiosk enrollment (ESP): the device sent its own secret and shows
   // a 6-char code on its screen. Approving opens a 15-minute window for THIS
   // one device; it claims its token itself. No token is shown to the admin.
@@ -2446,16 +2420,16 @@ async function renderKioskManagement(){
   // and the admin approves it with "Duyệt đăng ký", which issues a NEW token
   // only the device can claim. There is deliberately no PENDING -> ACTIVE
   // button: set_status keeps the old token_hash, so that would revive it.
-  const reenrollKiosk=async({reenroll:identityId,device})=>{
+  const reenrollKiosk=async({reenroll:identityId,device,reason})=>{
     const kiosk=(data.kiosks||[]).find(x=>Number(x.id)===Number(identityId))||{device_uuid:device},label=kioskDisplayLabel(kiosk);
     const modal=MFUI.openModal({id:'kioskReenroll',title:`Thu hồi token & đăng ký lại ${label}`,size:'MD',
-      content:`<p class="modal-note">Token hiện tại của máy này sẽ <b>mất hiệu lực ngay</b>. Máy chuyển sang <b>Chờ duyệt</b>, tự gửi yêu cầu đăng ký và hiện <b>mã 6 ký tự</b> trên màn hình. Khi mã trên máy trùng với mã ở thẻ kiosk, bấm <b>Duyệt đăng ký</b> để máy tự nhận token mới.</p>
+      content:`${reason?'<p class="modal-note warn">Máy báo <b>CẦN DUYỆT LẠI</b> (tín hiệu chưa xác thực). Chỉ tiếp tục khi màn hình của đúng máy này đang hiện CẦN DUYỆT LẠI.</p>':''}<p class="modal-note">Token hiện tại của máy này sẽ <b>mất hiệu lực ngay</b>. Máy chuyển sang <b>Chờ duyệt</b>, tự gửi yêu cầu đăng ký và hiện <b>mã 6 ký tự</b> trên màn hình. Khi mã trên máy trùng với mã ở thẻ kiosk, bấm <b>Duyệt đăng ký</b> để máy tự nhận token mới.</p>
         ${kioskIdentityDetails(kiosk)}`,
       footer:'<button class="btn" id="krCancel" type="button">Hủy</button><button class="btn danger" id="krSubmit" type="button">Thu hồi &amp; chuyển Chờ duyệt</button>'});
     modal.root.querySelector('#krCancel').onclick=()=>modal.close();
     modal.root.querySelector('#krSubmit').onclick=async()=>{
       try{
-        await api(`/api/kiosk-management/${Number(identityId)}/status`,{method:'POST',body:JSON.stringify({status:'PENDING'})});
+        await api(`/api/kiosk-management/${Number(identityId)}/status`,{method:'POST',body:JSON.stringify(reason?{status:'PENDING',reason}:{status:'PENDING'})});
         modal.close();toast(`Đã thu hồi token ${label}; chờ máy hiện mã để duyệt`);load();
       }catch(err){alert(`Không thu hồi được: ${err.message}`)}
     };
@@ -2528,7 +2502,7 @@ async function renderKioskManagement(){
       box.querySelectorAll('[data-resolve]').forEach(b=>b.onclick=async()=>{const note=prompt('Ghi chú xử lý lỗi:')||'';await api(`/api/kiosk/events/${b.dataset.resolve}/resolve`,{method:'POST',body:JSON.stringify({note})});show(device);load()});
     }catch(e){box.innerHTML=`<div class="empty danger">${esc(e.message)}</div>`}
   };
-  const load=async()=>{try{data=await api('/api/kiosk-management/overview');const s=data.summary||{},gen=data.generation||{};document.getElementById('kmSummary').innerHTML=[['Tổng kiosk',s.identity_count||0],['Online',s.online_count||0],['Chờ đăng ký',s.pending_count||0],['Có lỗi',s.error_count||0],['Xung đột offline',s.offline_conflict_count||0],['Đang đối chiếu DR',s.reconciling_count||0]].map(x=>`<article><small>${x[0]}</small><b>${x[1]}</b></article>`).join('')+`<article class="kiosk-generation-card"><small>Server generation hiện tại</small><b>${esc(gen.generation_id||'—')}</b><span>${esc(gen.cluster_id||'MESFLOW-PROD')} · ${gen.bumped_at?fmt(gen.bumped_at):'chưa từng bump'}</span></article>`;draw()}catch(e){document.getElementById('kmList').innerHTML=`<div class="empty danger">${esc(e.message)}</div>`}};
+  const load=async()=>{try{data=await api('/api/kiosk-management/overview');const s=data.summary||{},gen=data.generation||{};const ra=Number(s.reapproval_count||0),rb=document.getElementById('kmReapproval');rb.innerHTML=ra?`<div class="kiosk-reapproval-banner"><b>${ra} kiosk cần duyệt lại</b><span>Máy đã kích hoạt nhưng bị từ chối kết nối vì mất token.</span><button class="btn mini primary" type="button" id="kmShowReapproval">Xem</button></div>`:'';if(ra)document.getElementById('kmShowReapproval').onclick=()=>{document.getElementById('kmState').value='reapproval';draw()};document.getElementById('kmSummary').innerHTML=[['Tổng kiosk',s.identity_count||0],['Online',s.online_count||0],['Chờ đăng ký',s.pending_count||0],['Có lỗi',s.error_count||0],['Xung đột offline',s.offline_conflict_count||0],['Đang đối chiếu DR',s.reconciling_count||0],['Cần duyệt lại',s.reapproval_count||0]].map(x=>`<article><small>${x[0]}</small><b>${x[1]}</b></article>`).join('')+`<article class="kiosk-generation-card"><small>Server generation hiện tại</small><b>${esc(gen.generation_id||'—')}</b><span>${esc(gen.cluster_id||'MESFLOW-PROD')} · ${gen.bumped_at?fmt(gen.bumped_at):'chưa từng bump'}</span></article>`;draw()}catch(e){document.getElementById('kmList').innerHTML=`<div class="empty danger">${esc(e.message)}</div>`}};
   document.getElementById('kmReload').onclick=load;document.getElementById('kmSearch').oninput=draw;document.getElementById('kmState').onchange=draw;await load();
 }
 

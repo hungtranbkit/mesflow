@@ -370,6 +370,27 @@ class KioskRepository:
                    AND (last_unverified_heartbeat_at IS NULL OR last_unverified_heartbeat_at<CURRENT_TIMESTAMP-INTERVAL '60 seconds')""",
                 (device_uuid,))
 
+    # "Cần duyệt lại" hint (migration 0066). The refusal is UNAUTHENTICATED,
+    # so it is only a hint: bounded to known ACTIVE identities, written at
+    # most once a minute, counted per 24 h window, and it never changes
+    # status/token/approval. The overview shows it only when the refusal is
+    # newer than the last verified heartbeat AND that heartbeat is >2 min old:
+    # a kiosk still proving its token every minute can never be flagged by a
+    # forged refusal (deliberate; a genuine case waits at most ~2 min).
+    REFUSED_BIND_HINT_HOURS=24
+    REFUSED_BIND_RATE_SECONDS=60
+
+    def record_refused_bind(self,device_uuid:str)->None:
+        from mesflow.db.connection import execute
+        execute("""UPDATE kiosk_identities SET
+                     refused_bind_count=CASE WHEN last_refused_bind_at IS NULL
+                         OR last_refused_bind_at<CURRENT_TIMESTAMP-make_interval(hours=>%s) THEN 1
+                         ELSE LEAST(refused_bind_count,1000000)+1 END,
+                     last_refused_bind_at=CURRENT_TIMESTAMP
+                   WHERE device_uuid=%s AND status='ACTIVE'
+                   AND (last_refused_bind_at IS NULL OR last_refused_bind_at<CURRENT_TIMESTAMP-make_interval(secs=>%s))""",
+                (self.REFUSED_BIND_HINT_HOURS,device_uuid,self.REFUSED_BIND_RATE_SECONDS))
+
     def heartbeat_web_demo(self,device_uuid:str,data:dict[str,Any]):
         """Heartbeat for the browser demo kiosk.
 
@@ -417,7 +438,10 @@ class KioskRepository:
           COUNT(*) FILTER (WHERE ks.last_heartbeat_at>=CURRENT_TIMESTAMP-INTERVAL '2 minutes') online_count,
           COUNT(*) FILTER (WHERE ks.last_error<>'' OR ks.health_state IN ('ERROR','DEGRADED')) error_count,
           (SELECT COUNT(*) FROM kiosk_client_events WHERE status='rejected') offline_conflict_count,
-          COUNT(*) FILTER (WHERE ki.status='ACTIVE' AND ki.last_generation_id<>'' AND ki.last_generation_id<>(SELECT generation_id FROM server_generation WHERE id=1)) reconciling_count
+          COUNT(*) FILTER (WHERE ki.status='ACTIVE' AND ki.last_generation_id<>'' AND ki.last_generation_id<>(SELECT generation_id FROM server_generation WHERE id=1)) reconciling_count,
+          COUNT(*) FILTER (WHERE (ki.status='ACTIVE' AND ki.last_refused_bind_at>CURRENT_TIMESTAMP-INTERVAL '24 hours'
+            AND ki.last_refused_bind_at>COALESCE(ks.last_heartbeat_at,'-infinity'::timestamptz)
+            AND COALESCE(ks.last_heartbeat_at,'-infinity'::timestamptz)<CURRENT_TIMESTAMP-INTERVAL '2 minutes')) reapproval_count
         FROM kiosk_identities ki LEFT JOIN kiosk_status ks ON ks.device_uuid=ki.device_uuid""") or {}
         kiosks=fetch_all("""SELECT ki.id,ki.device_uuid,ki.device_id,ki.device_name,ki.display_number,ki.station_id,ki.status,ki.firmware_version,ki.last_ip,ki.last_seen_at,ki.created_at,
           ki.hardware_profile,CASE WHEN ki.status='PENDING' THEN upper(left(ki.enroll_secret_hash,6)) ELSE '' END enrollment_code,ki.enroll_station_code,ki.enroll_approved_until,
@@ -426,6 +450,9 @@ class KioskRepository:
           ki.firmware_build,ki.uptime_seconds,ki.boot_reason,ki.details_schema_version,ki.wifi_ssid,ki.reported_mac,ki.reported_local_ip,
           ki.reported_server_origin,ki.observed_server_origin,ki.boot_count,ki.reset_reason,ki.abnormal_boot_streak,
           ki.details_verified_at,ki.last_unverified_heartbeat_at,NULLIF(ki.usb_provision_mac,'') usb_provision_mac,
+          ki.last_refused_bind_at,ki.refused_bind_count,COALESCE((ki.status='ACTIVE' AND ki.last_refused_bind_at>CURRENT_TIMESTAMP-INTERVAL '24 hours'
+            AND ki.last_refused_bind_at>COALESCE(ks.last_heartbeat_at,'-infinity'::timestamptz)
+            AND COALESCE(ks.last_heartbeat_at,'-infinity'::timestamptz)<CURRENT_TIMESTAMP-INTERVAL '2 minutes'),FALSE) reapproval_hint,
           CURRENT_TIMESTAMP server_now,
           s.code station_code,s.name station_name,s.workshop,s.production_line,
           ks.ui_state,ks.health_state,ks.queue_size,ks.wifi_rssi,ks.free_heap,ks.last_error,ks.last_heartbeat_at,
@@ -438,7 +465,7 @@ class KioskRepository:
           (SELECT COUNT(*) FROM kiosk_client_events ce WHERE ce.kiosk_id=ki.device_uuid AND ce.source='RECONCILE_REPLAY') reconcile_replay_count,
           (SELECT MAX(ce.processed_at) FROM kiosk_client_events ce WHERE ce.kiosk_id=ki.device_uuid) last_offline_sync_at
         FROM kiosk_identities ki LEFT JOIN stations s ON s.id=ki.station_id LEFT JOIN kiosk_status ks ON ks.device_uuid=ki.device_uuid
-        ORDER BY online DESC,open_error_count DESC,ki.status,ki.device_name,ki.device_uuid""",(generation.get('generation_id',''),))
+        ORDER BY reapproval_hint DESC,online DESC,open_error_count DESC,ki.status,ki.device_name,ki.device_uuid""",(generation.get('generation_id',''),))
         from mesflow.domain import kiosk_details as kd
         rows=[]
         for x in kiosks:
@@ -743,7 +770,7 @@ class KioskRepository:
         if status not in {'PENDING','ACTIVE','DISABLED'}: raise ValueError('invalid kiosk status')
         with transaction() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT status,token_hash<>'' had_token FROM kiosk_identities WHERE id=%s FOR UPDATE",(identity_id,))
+                cur.execute("SELECT status,token_hash<>'' had_token,last_refused_bind_at,refused_bind_count FROM kiosk_identities WHERE id=%s FOR UPDATE",(identity_id,))
                 before=cur.fetchone()
                 if not before: raise NotFoundError('kiosk identity not found')
                 cur.execute("""UPDATE kiosk_identities SET status=%s,station_id=COALESCE(%s,station_id),
@@ -751,10 +778,14 @@ class KioskRepository:
                     credential_revoked_at=CASE WHEN token_hash<>'' AND NOT (%s='ACTIVE' AND status='ACTIVE') THEN CURRENT_TIMESTAMP ELSE credential_revoked_at END,
                     enroll_approved_until=CASE WHEN %s=status THEN enroll_approved_until ELSE NULL END,
                     enroll_station_id=CASE WHEN %s=status THEN enroll_station_id ELSE NULL END,
-                    updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *""",(status,station_id,status,status,status,status,identity_id))
+                    last_refused_bind_at=CASE WHEN %s=status THEN last_refused_bind_at ELSE NULL END,
+                    refused_bind_count=CASE WHEN %s=status THEN refused_bind_count ELSE 0 END,
+                    updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *""",(status,station_id,status,status,status,status,status,status,identity_id))
                 row=self._ensure_display_number(cur,cur.fetchone())
                 row['previous_status']=before['status']
                 row['token_revoked']=bool(before['had_token'] and not (status=='ACTIVE' and before['status']=='ACTIVE'))
+                row['previous_refused_bind_at']=before['last_refused_bind_at']
+                row['previous_refused_bind_count']=before['refused_bind_count']
                 return row
 
     def events_for_device(self,device_uuid:str,limit:int=300):

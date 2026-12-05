@@ -1,7 +1,31 @@
 # MESFlow project snapshot — 2026-12-04
 
+## Latest handoff — "Cần duyệt lại" (kiosk reapproval surfacing), 2026-12-05: PR #91 MERGED (e043289), 71.0.0.403 DEPLOYED to VPS PRODUCTION_TEST
+- Why: when an ACTIVE kiosk lost its token, every `/api/kiosk/connect` returned an anonymous 403 that nobody saw. ESP #81 now shows CẦN DUYỆT LẠI on the device; this change tells the admin.
+- **Contract:**
+  - `/api/kiosk/connect|bind` for a known ACTIVE identity presenting no or a wrong token returns 403 `{ok:false,error:"KIOSK_REAPPROVAL_REQUIRED",message}`;
+  - the message text is unchanged, so older firmware that matches on it still works;
+  - all other refusals are unchanged (DISABLED/PENDING/unknown keep `FORBIDDEN` or `KIOSK_ENROLLMENT_PENDING`).
+- **Hint** (migration **0066_kiosk_refused_bind_hint**: `kiosk_identities.last_refused_bind_at`, `refused_bind_count`):
+  - written by `KioskRepository.record_refused_bind`, only for existing ACTIVE rows, at most once per 60 s; the count resets after 24 h;
+  - the signal is UNAUTHENTICATED, so it is a hint only: never a status, token or approval change;
+  - overview `reapproval_hint` is true only when the refusal is under 24 h old, newer than the last verified heartbeat, and the kiosk has had no verified heartbeat for 2 min. A healthy kiosk therefore cannot be flagged by a forged refusal.
+- **Admin:**
+  - `/kiosk-management` shows a banner "N kiosk cần duyệt lại", a filter, a KPI, sorts flagged kiosks first, and shows a card hint with the refusal count, last time, UUID prefix and the verified MAC;
+  - the button "Đặt Chờ duyệt lại" opens the existing re-enroll modal and posts `status=PENDING, reason=REAPPROVAL_REQUIRED`;
+  - `/status` accepts only that `reason` (any other value is 400) and the `KIOSK_STATUS_CHANGE` audit records `reason`, `refused_bind_at` and `refused_bind_count`;
+  - a status change clears the hint; the approval itself is still the existing 6-char code approve flow.
+- Downgrade 0066 drops the two hint columns (disposable). Old .402 image: downgrade to 0065 first.
+- Owner-approved in the same PR: the "Nạp tự động qua USB" button, its click wiring and the page-only `usbProvisionKiosk` (Web Serial) were removed from the normal /kiosk-management UI. The USB backend APIs (`/usb-enrollment/challenge|complete`) and the separate provisioning tools are unchanged; network enrollment approval (Duyệt đăng ký) is unchanged.
+- Tests: `tests/integration/test_kiosk_reapproval_hint_pg.py`, `tests/e2e/kiosk-management-reapproval.spec.js` (also asserts no USB button, and that Chờ duyệt / Duyệt đăng ký / Cần duyệt lại stay reachable).
+- **Deployed 2026-12-05 ~08:25Z:** 71.0.0.403 / e043289 / `mesflow-app@sha256:7d097209…` / 0066, on VPS PRODUCTION_TEST.
+  - Backup `~/backups/mesflow-pre-403-20261205T071138Z.dump` (copy on Dell); restore and upgrade/downgrade rehearsed, and .403 and .402 both boot.
+  - Live smoke PASS: lookup body identical; the served app.js has no USB button; the reapproval UI is present; overview 401 without a session; 0 log errors.
+  - Receipt: Dell `task-artifacts/mesflow-deploy-403-20261205/RECEIPT.md`.
+- **Rollback:** run `alembic downgrade 0065_kiosk_working_set` with the .403 image (drops only the hint columns), then the .402 digest `sha256:6913f73b…`.
+- **Not verified live:** a real refused bind and the approval itself. No production kiosk was mutated. Next: when a kiosk running ESP #81 firmware shows CẦN DUYỆT LẠI, confirm the banner appears within about 2 min, then follow Đặt Chờ duyệt lại → Duyệt đăng ký (6-char code).
+
 ## Latest handoff — Server-owned kiosk offline working set (2026-12-05): PR #89 MERGED (0da2fea), 71.0.0.402 DEPLOYED to VPS PRODUCTION_TEST
-- Why: the -44 incident analysis (ESP #74) showed the legacy snapshot sends every eligible op (1185 of 1246 on the test VPS, about 336 KB) in `po.code,o.code` order, and ESP keeps the first 320. 865 ops were never offline-cacheable.
 - What: an opt-in `GET /api/kiosk/offline-snapshot?working_set=1&capacity=N[&delta=1&since_seq&since_revision]`.
   - Without the flag, or with `0`, the legacy response is unchanged. Any other value is 400 BAD_WORKING_SET_REQUEST.
   - `app/mesflow/domain/kiosk_working_set.py` (pure):

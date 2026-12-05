@@ -21,7 +21,8 @@ def test_reenroll_button_only_on_active_hardware_kiosks():
 def test_reenroll_uses_audited_status_route_with_pending_only():
     fn = _block(APP, 'const reenrollKiosk=async(', 'const lockKiosk=async(')
     assert "/api/kiosk-management/${Number(identityId)}/status" in fn
-    assert "JSON.stringify({status:'PENDING'})" in fn
+    # PENDING only; the optional audit reason is the 'Cần duyệt lại' marker.
+    assert "JSON.stringify(reason?{status:'PENDING',reason}:{status:'PENDING'})" in fn
     assert "status:'ACTIVE'" not in fn and '/approve' not in fn and 'd.token' not in fn  # never reveals or issues a token
     route = _block(WEB, "@bp.post('/kiosk-management/<int:identity_id>/status')", "@bp.post('/kiosk-management/<int:identity_id>/approve-enrollment')")
     assert "@roles_required('admin','manager')" in route and 'KIOSK_STATUS_CHANGE' in route

@@ -98,7 +98,7 @@ test('admin revokes a hardware kiosk from the UI and re-enrolls it with a new cr
   await page.screenshot({ path: testInfo.outputPath('2-revoke-confirm.png') });
   await page.locator('#krSubmit').click();
   await expect(cardA.locator('[data-reenroll]')).toHaveCount(0);
-  await expect(cardA.locator('[data-usb-provision]')).toBeVisible();          // now a PENDING card
+  await expect(cardA.locator('[data-usb-provision]')).toHaveCount(0);        // USB provisioning is not in the normal kiosk UI
 
   expect(await tokenWorks(dev, a, oldA)).toBe(false);                         // revoked at once
   expect(await tokenWorks(dev, b, tokB)).toBe(true);                          // other kiosk untouched
