@@ -89,7 +89,7 @@ class KioskRepositoryLookup:
         except NotFoundError:
             return None
         return fetch_one("SELECT id,employee_no,name,qr FROM employees WHERE id=%s",(employee_id,))
-    OPERATION_FIELDS=("o.id,o.code,o.name,o.qr,o.is_rework_op,o.operation_type,o.parent_operation_id,"
+    OPERATION_FIELDS=("o.id,o.code,o.name,o.qr,o.status,o.is_rework_op,o.operation_type,o.parent_operation_id,"
         "o.requires_setup,o.setup_completed_at,p.code part_code,po.code po_code,po.status po_status,"
         "CASE WHEN strpos(upper(o.code),upper(p.code))>0 THEN o.code "
         "ELSE p.code||'-'||o.code END display_key")
@@ -674,17 +674,18 @@ def kiosk_offline_snapshot():
         if str(request.args.get('working_set') or '') not in ('','0'):
             # Opt-in server-owned working set (kiosk_working_set). Legacy
             # callers never send the flag and get the unchanged snapshot.
-            from mesflow.domain.kiosk_working_set import WorkingSetRequestError,parse_capacity,parse_since
+            from mesflow.domain.kiosk_working_set import WorkingSetRequestError,parse_capacity,parse_delta,parse_since
             try:
                 capacity=parse_capacity(request.args.get('capacity'))
+                delta=parse_delta(request.args.get('delta'))
                 since=parse_since(request.args.get('since_seq'),request.args.get('since_revision'))
+                if since and not delta: raise WorkingSetRequestError('since_* requires delta=1')
             except WorkingSetRequestError as exc:
                 return jsonify(ok=False,error=str(exc),code='BAD_WORKING_SET_REQUEST'),400
             full=OfflineSyncRepository().snapshot(str(identity['device_uuid']),station_code,include_operations=False)
             full.pop('operations',None)  # operations live only in working_set
             full['working_set']=OfflineSyncRepository().working_set(
-                str(identity['device_uuid']),station_code,capacity,since,
-                scan_device_ids=(str(body.get('device_id') or ''),))
+                str(identity['device_uuid']),station_code,capacity,since,delta=delta)
             # One revision label for the whole payload (employees + working
             # set); devices echo it on offline events for audit only.
             import hashlib as _hashlib
@@ -860,7 +861,13 @@ def legacy_lookup():
             # the async offline-sync path, long after the worker had moved on.
             if str(row.get('po_status') or '').upper()!='IN_PROGRESS':
                 raise ConflictError(f"PO {row.get('po_code') or ''} chưa Start hoặc đang tạm dừng")
-            return jsonify(ok=True,type='operation',operation={'id':row['id'],'code':row['code'],'name':row['name'],'qr':row['qr'],'po':row['po_code'],'part':row['part_code']})
+            # Additive (old firmware filters them out): the op's own status so a
+            # kiosk never caches a terminal op it learned online, and the same
+            # ambiguity evidence the working set carries, judged by the real
+            # resolver over every operation.
+            from mesflow.domain.kiosk_working_set import operation_alias_flags
+            return jsonify(ok=True,type='operation',operation={'id':row['id'],'code':row['code'],'name':row['name'],'qr':row['qr'],'po':row['po_code'],'part':row['part_code'],
+                'status':row.get('status'),'po_status':row.get('po_status'),'alias_flags':operation_alias_flags(row)})
         raise ValueError('unsupported qr')
     except Exception as exc:return err(exc)
 

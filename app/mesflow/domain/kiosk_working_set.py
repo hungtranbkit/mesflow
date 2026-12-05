@@ -42,6 +42,16 @@ from typing import Any, Iterable, Mapping, Sequence
 WS_SCHEMA = 1
 MIN_CAPACITY = 1
 MAX_CAPACITY = 2000
+# Bookkeeping retention for DELTA-capable kiosks only (REPLACE-only kiosks
+# write nothing). Older bases simply get an explicit REPLACE.
+MANIFEST_RETENTION = 8
+
+
+def recent_scan_cap(capacity: int) -> int:
+    """RECENT_SCAN rows come from /api/lookup, an anonymous endpoint, so they
+    may be forged for a device id. Cap their share so they can never displace
+    more than a quarter of the working set (and never more than 32 rows)."""
+    return max(1, min(32, capacity // 4))
 
 TIER_ACTIVE_SESSION = 0
 TIER_RECENT_SCAN = 1
@@ -83,6 +93,15 @@ def parse_capacity(raw: Any) -> int:
     if value < MIN_CAPACITY or value > MAX_CAPACITY:
         raise WorkingSetRequestError(f'capacity must be between {MIN_CAPACITY} and {MAX_CAPACITY}')
     return value
+
+
+def parse_delta(raw: Any) -> bool:
+    text = str(raw or '').strip()
+    if text in ('', '0'):
+        return False
+    if text == '1':
+        return True
+    raise WorkingSetRequestError('delta must be 0 or 1')
 
 
 def parse_since(seq_raw: Any, revision_raw: Any) -> tuple[int, str] | None:
@@ -151,15 +170,9 @@ class AliasIndex:
 
     def flags(self, row: Mapping[str, Any]) -> int:
         flags = 0
-        qr = str(row.get('qr') or '')
-        if is_legacy_qr(qr) and len(self.candidates(qr)) > 1:
-            flags |= 1
-        code = str(row.get('code') or '')
-        if code and len(self.candidates('WF|OP|' + code)) > 1:
-            flags |= 2
-        key = projection_key(qr)
-        if key and len(self.candidates(key)) > 1:
-            flags |= 4
+        for bit, text in scan_forms(row):
+            if len(self.candidates(text)) > 1:
+                flags |= bit
         return flags
 
 
@@ -188,7 +201,11 @@ def select_working_set(eligible: Sequence[Mapping[str, Any]], capacity: int, *,
     ``po_activity_at``: PO id -> epoch of the latest session activity (recent only).
     """
     active = {int(x) for x in active_ids}
-    scanned = {int(k): float(v) for k, v in (scanned_at or {}).items()}
+    scanned_all = {int(k): float(v) for k, v in (scanned_at or {}).items()}
+    eligible_ids = {int(r['id']) for r in eligible}
+    newest = sorted((i for i in scanned_all if i in eligible_ids and i not in active),
+                    key=lambda i: (-scanned_all[i], i))[:recent_scan_cap(capacity)]
+    scanned = {i: scanned_all[i] for i in newest}
     po_activity = {int(k): float(v) for k, v in (po_activity_at or {}).items()}
     ranked = []
     for row in eligible:
@@ -288,3 +305,37 @@ def number_instructions(instructions: dict[str, Any]) -> dict[str, Any]:
         item['n'] = n
     instructions['instruction_count'] = n
     return instructions
+
+
+def scan_forms(row: Mapping[str, Any]) -> list[tuple[int, str]]:
+    """(bit, text) for every form a kiosk may scan this operation as."""
+    forms: list[tuple[int, str]] = []
+    qr = str(row.get('qr') or '')
+    if is_legacy_qr(qr):
+        forms.append((1, qr))
+    if row.get('code'):
+        forms.append((2, 'WF|OP|' + str(row['code'])))
+    key = projection_key(qr)
+    if key:
+        forms.append((4, key))
+    return forms
+
+
+def operation_alias_flags(row: Mapping[str, Any]) -> int:
+    """alias_flags for ONE operation, judged by the production resolver.
+
+    Used by /api/lookup so a row learned online carries the same evidence as
+    a working-set row. Ambiguous => bit set; anything else unexpected is also
+    treated as ambiguous (fail closed).
+    """
+    from mesflow.db.repositories.base import NotFoundError
+    from mesflow.domain.qr_identity import AmbiguousOperationQR, resolve_operation_id
+    flags = 0
+    for bit, text in scan_forms(row):
+        try:
+            resolve_operation_id(text)
+        except AmbiguousOperationQR:
+            flags |= bit
+        except NotFoundError:
+            pass
+    return flags

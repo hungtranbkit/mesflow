@@ -45,8 +45,10 @@ def ws_graph(db):
         cur.execute("DELETE FROM production_orders WHERE id=%s", (g['po_id'],))
 
 
-def _ws(api, g, capacity, since=None):
+def _ws(api, g, capacity, since=None, delta=True):
     params = {'working_set': '1', 'capacity': str(capacity)}
+    if delta:
+        params['delta'] = '1'
     if since:
         params.update(since_seq=str(since[0]), since_revision=since[1])
     r = api.get(URL, params=params, headers={'X-Device-ID': g['kiosk']}, timeout=30)
@@ -117,15 +119,76 @@ def test_bounded_versioned_pinned_and_invalidated(api, db, ws_graph):
     # Unknown base => REPLACE; manifests are append-only history.
     replace = _ws(api, g, 5, (10_000, 'a' * 20))
     assert replace['mode'] == 'REPLACE' and replace['base_seq'] is None
+    seqs = _manifests(db, g)
+    assert seqs == list(range(1, len(seqs) + 1)) and 4 <= len(seqs) <= 8
+
+
+def _manifests(db, g):
     with db.cursor() as cur:
         cur.execute("SELECT seq FROM kiosk_working_set_manifests WHERE kiosk_id LIKE %s ORDER BY seq",
                     (f"%{g['suffix']}%",))
-        seqs = [row['seq'] for row in cur.fetchall()]
-    assert seqs == list(range(1, len(seqs) + 1)) and len(seqs) >= 4
+        return [row['seq'] for row in cur.fetchall()]
+
+
+def test_replace_only_client_writes_nothing(api, db, ws_graph):
+    for _ in range(3):
+        body = _ws(api, ws_graph, 5, delta=False)
+        assert body['mode'] == 'REPLACE' and body['seq'] is None and body['delta_capable'] is False
+    assert _manifests(db, ws_graph) == []
+
+
+def test_manifest_history_is_bounded(api, db, ws_graph):
+    g = ws_graph
+    since = None
+    for k in range(12):   # 12 distinct contents -> 12 seqs, only 8 kept
+        with db.cursor() as cur:
+            cur.execute("UPDATE operations SET name=%s WHERE id=%s", (f'Đổi {k}', g['ops'][0]['id']))
+        r = api.get(f'{BASE_URL}/api/lookup', params={'qr': g['ops'][0]['qr']},
+                    headers={'X-Device-ID': g['kiosk']}, timeout=30)
+        assert r.status_code == 200, r.text
+        body = _ws(api, g, 5, since)
+        since = (body['seq'], body['revision'])
+    seqs = _manifests(db, g)
+    assert len(seqs) == 8 and seqs[-1] == since[0] and seqs == list(range(since[0] - 7, since[0] + 1))
+    old = _ws(api, g, 5, (seqs[0] - 1, 'a' * 20))
+    assert old['mode'] == 'REPLACE'
+
+
+def test_lookup_carries_status_and_server_alias_flags(api, db, ws_graph):
+    g = ws_graph
+    damaged = g['ops'][0]
+    r = api.get(f'{BASE_URL}/api/lookup', params={'qr': damaged['qr'].replace('Ê', '')},
+                headers={'X-Device-ID': g['kiosk']}, timeout=30)
+    assert r.status_code == 200, r.text
+    op = r.json()['operation']
+    assert op['id'] == damaged['id'] and op['status'] == 'PLANNED' and op['po_status'] == 'IN_PROGRESS'
+    assert op['alias_flags'] == 0
+    # A second row whose CODE equals the damaged label's projection: the
+    # projection form is now ambiguous server-wide (bit 2 = 4) for the first.
+    with db.cursor() as cur:
+        cur.execute("""INSERT INTO operations(production_order_id,part_id,code,name,status,qr,sort_order)
+            VALUES(%s,%s,%s,'Trùng','PLANNED',%s,99) RETURNING id""",
+            (g['po_id'], g['part_id'], damaged['qr'].replace('Ê', '')[6:], f"WF|OP|OTHER-{g['suffix']}"))
+        other = cur.fetchone()['id']
+    try:
+        r = api.get(f'{BASE_URL}/api/lookup', params={'qr': damaged['qr']},
+                    headers={'X-Device-ID': g['kiosk']}, timeout=30)
+        assert r.status_code == 200, r.text
+        assert r.json()['operation']['alias_flags'] & 4
+        with db.cursor() as cur:
+            cur.execute("UPDATE operations SET status='COMPLETED' WHERE id=%s", (damaged['id'],))
+        r = api.get(f'{BASE_URL}/api/lookup', params={'qr': damaged['qr']},
+                    headers={'X-Device-ID': g['kiosk']}, timeout=30)
+        assert r.status_code == 200 and r.json()['operation']['status'] == 'COMPLETED'
+    finally:
+        with db.cursor() as cur:
+            cur.execute("DELETE FROM operations WHERE id=%s", (other,))
 
 
 def test_bad_parameters_are_rejected(api, ws_graph):
     for params in ({'working_set': '1'}, {'working_set': '1', 'capacity': '0'},
-                   {'working_set': '1', 'capacity': '320', 'since_seq': 'x', 'since_revision': 'r'}):
+                   {'working_set': '1', 'capacity': '320', 'delta': '1', 'since_seq': 'x', 'since_revision': 'r'},
+                   {'working_set': '1', 'capacity': '320', 'since_seq': '1', 'since_revision': 'abc'},
+                   {'working_set': '1', 'capacity': '320', 'delta': 'yes'}):
         r = api.get(URL, params=params, headers={'X-Device-ID': ws_graph['kiosk']}, timeout=30)
         assert r.status_code == 400 and r.json()['code'] == 'BAD_WORKING_SET_REQUEST'

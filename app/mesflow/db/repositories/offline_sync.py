@@ -169,7 +169,7 @@ class OfflineSyncRepository:
     WS_PO_ACTIVITY_WINDOW = '7 days'
 
     def working_set(self, kiosk_id: str, station_code: str, capacity: int,
-                    since: tuple[int, str] | None, scan_device_ids: tuple[str, ...] = ()) -> dict[str, Any]:
+                    since: tuple[int, str] | None, delta: bool = False) -> dict[str, Any]:
         """Server-owned, capacity-bounded, versioned operation working set.
 
         Opt-in (``?working_set=1``); the legacy ``snapshot()`` is untouched.
@@ -178,7 +178,9 @@ class OfflineSyncRepository:
         content. History rows are only ever inserted.
         """
         from mesflow.domain import kiosk_working_set as ws
-        devices = tuple(sorted({d for d in (kiosk_id, *scan_device_ids) if d}))
+        # Recency only for the AUTHENTICATED canonical identity (never a raw
+        # header value); its share is capped in select_working_set().
+        devices = (kiosk_id,) if kiosk_id else ()
         with transaction() as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('kiosk_working_set:' || %s, 0))", (kiosk_id,))
@@ -216,11 +218,13 @@ class OfflineSyncRepository:
                 for row in selected:
                     row['alias_flags'] = index.flags(row)
 
-                cur.execute("""SELECT seq,revision,capacity,entries FROM kiosk_working_set_manifests
-                    WHERE kiosk_id=%s ORDER BY seq DESC LIMIT 1""", (kiosk_id,))
-                latest = cur.fetchone()
+                latest = None
+                if delta:
+                    cur.execute("""SELECT seq,revision,capacity,entries FROM kiosk_working_set_manifests
+                        WHERE kiosk_id=%s ORDER BY seq DESC LIMIT 1""", (kiosk_id,))
+                    latest = cur.fetchone()
                 base = None
-                if since is not None:
+                if delta and since is not None:
                     cur.execute("""SELECT seq,revision,capacity,entries FROM kiosk_working_set_manifests
                         WHERE kiosk_id=%s AND seq=%s AND revision=%s""", (kiosk_id, since[0], since[1]))
                     found = cur.fetchone()
@@ -238,7 +242,10 @@ class OfflineSyncRepository:
                         state = {int(r['id']): r for r in cur.fetchall()}
                 entries, revision, instructions = ws.plan(selected, capacity, base=base,
                                                           eligible_ids=eligible_ids, state=state)
-                if latest and latest['revision'] == revision and int(latest['capacity']) == capacity:
+                seq = None
+                if not delta:
+                    pass  # REPLACE-only client: stateless, nothing is written.
+                elif latest and latest['revision'] == revision and int(latest['capacity']) == capacity:
                     seq = int(latest['seq'])
                 else:
                     seq = (int(latest['seq']) if latest else 0) + 1
@@ -246,6 +253,10 @@ class OfflineSyncRepository:
                         (kiosk_id,seq,revision,capacity,eligible_total,entries)
                         VALUES(%s,%s,%s,%s,%s,%s)""",
                         (kiosk_id, seq, revision, capacity, len(eligible), Jsonb([list(e) for e in entries])))
+                    # Bounded bookkeeping (not business history): keep the
+                    # newest MANIFEST_RETENTION bases; older ones => REPLACE.
+                    cur.execute("""DELETE FROM kiosk_working_set_manifests
+                        WHERE kiosk_id=%s AND seq <= %s""", (kiosk_id, seq - ws.MANIFEST_RETENTION))
         ws.number_instructions(instructions)
         tiers: dict[str, int] = {}
         for row in selected:
@@ -257,6 +268,7 @@ class OfflineSyncRepository:
             'base_seq': base.seq if base else None,
             'base_revision': base.revision if base else None,
             'requested_base': {'seq': since[0], 'revision': since[1]} if since else None,
+            'delta_capable': delta,
             'capacity': capacity,
             'eligible_total': len(eligible),
             'selected_total': len(selected),

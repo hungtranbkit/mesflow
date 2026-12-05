@@ -255,7 +255,32 @@ def test_alias_flags_cover_rows_the_kiosk_cannot_see():
     assert index.candidates('wf|op|bn 70x70') == {rows[0]['id'], rows[-1]['id']}
 
 
+def test_recent_scans_cannot_flood_the_working_set():
+    # /api/lookup is anonymous: forged scans for a device id are bounded.
+    rows = universe()
+    server = Server(rows)
+    tail = [r['id'] for r in eligible_of(rows)][-200:]
+    server.scanned.update({i: float(1000 + k) for k, i in enumerate(tail)})
+    ins = server.sync(CAPACITY)
+    pinned = [u for u in ins['upserts'] if u['priority'] == 'RECENT_SCAN']
+    assert len(pinned) == ws.recent_scan_cap(CAPACITY) == 32
+    assert [u['id'] for u in pinned] == sorted(tail, reverse=True)[:32]   # newest scans win
+    assert ws.recent_scan_cap(8) == 2 and ws.recent_scan_cap(1) == 1
+    # Active sessions are never displaced by scans.
+    server.active.update(tail[:5])
+    ins = server.sync(CAPACITY)
+    assert {u['id'] for u in ins['upserts'] if u['priority'] == 'ACTIVE_SESSION'} == set(tail[:5])
+
+
+def test_scan_forms_match_alias_bits():
+    assert ws.scan_forms({'qr': 'WF|OP|BÀN', 'code': 'B1'}) == [(1, 'WF|OP|BÀN'), (2, 'WF|OP|B1'), (4, 'WF|OP|BN')]
+    assert ws.scan_forms({'qr': 'WF|OPID|7', 'code': ''}) == []
+
+
 def test_request_parsing_is_strict():
+    assert ws.parse_delta('1') is True and ws.parse_delta(None) is False and ws.parse_delta('0') is False
+    with pytest.raises(ws.WorkingSetRequestError):
+        ws.parse_delta('yes')
     assert ws.parse_capacity('320') == 320
     for bad in ('0', '-1', '2001', 'abc', None, ''):
         with pytest.raises(ws.WorkingSetRequestError):

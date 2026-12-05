@@ -5,16 +5,25 @@ backfill. Nothing reads or writes it unless a kiosk asks
 ``GET /api/kiosk/offline-snapshot?working_set=1``; legacy snapshot callers
 behave exactly as before.
 
-Each row records a working set the server ISSUED to one kiosk: per-kiosk
-``seq``, content ``revision``, the capacity it was sized for and the ordered
-(operation id, row hash) entries. That is what lets the server answer a later
-sync with an exact delta instead of guessing what the device holds. Rows are
-history: the application never updates or deletes them.
+Each row records a working set the server ISSUED to one DELTA-capable kiosk
+(``delta=1``): per-kiosk ``seq``, content ``revision``, capacity and the
+ordered (operation id, row hash) entries, so a later sync can be answered
+with an exact delta. REPLACE-only kiosks (current firmware) write nothing.
+It is bounded cache bookkeeping, not business history: at most
+MANIFEST_RETENTION (8) rows per kiosk are kept, older bases get a REPLACE.
 
-Downgrade is GUARDED: it drops the table only when it is empty and otherwise
-REFUSES (the migration transaction rolls back), so issued history is never
-silently lost.
+Downgrade is GUARDED and never drops a non-empty table:
+- empty: dropped (exact inverse of upgrade);
+- rows present: REFUSES, the migration transaction rolls back;
+- MESFLOW_WORKING_SET_DOWNGRADE=archive (after a verified pg_dump): the table
+  is MOVED into a new schema kiosk_ws_archive_<UTC timestamp>, its row count
+  re-checked, so an older image (whose entrypoint runs `alembic upgrade head`
+  and cannot know 0065) can boot. Nothing is re-imported automatically.
+The preferred rollback keeps 0065: it is inert unless a kiosk opts in.
 """
+import os
+from datetime import datetime, timezone
+
 from alembic import op
 from sqlalchemy import text
 
@@ -45,8 +54,16 @@ def downgrade() -> None:
     conn = op.get_bind()
     conn.execute(text("LOCK TABLE kiosk_working_set_manifests IN ACCESS EXCLUSIVE MODE"))
     count = conn.execute(text("SELECT count(*) FROM kiosk_working_set_manifests")).scalar()
-    if count:
+    if not count:
+        op.execute("DROP TABLE kiosk_working_set_manifests")
+        return
+    if os.environ.get("MESFLOW_WORKING_SET_DOWNGRADE", "") != "archive":
         raise RuntimeError(
-            f"refusing to drop kiosk_working_set_manifests: {count} issued manifest rows; "
-            "keep 0065 (it is inert for legacy kiosks) or archive the table first")
-    op.execute("DROP TABLE kiosk_working_set_manifests")
+            f"refusing to drop kiosk_working_set_manifests: {count} manifest rows; keep 0065 "
+            "(inert for legacy kiosks) or rerun with MESFLOW_WORKING_SET_DOWNGRADE=archive")
+    schema = "kiosk_ws_archive_" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    conn.execute(text(f'ALTER TABLE kiosk_working_set_manifests SET SCHEMA "{schema}"'))
+    moved = conn.execute(text(f'SELECT count(*) FROM "{schema}".kiosk_working_set_manifests')).scalar()
+    if moved != count:
+        raise RuntimeError(f"archive count mismatch {moved} != {count}; aborting")
