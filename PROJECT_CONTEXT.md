@@ -1,5 +1,28 @@
 # MESFlow project snapshot — 2026-12-04
 
+## Latest handoff — Server-owned kiosk offline working set (2026-12-05, branch feat/kiosk-working-set-20261205)
+- Why: the -44 incident analysis (ESP #74) showed the legacy snapshot sends every eligible op (1185 of 1246 on the test VPS, about 336 KB) in `po.code,o.code` order, and ESP keeps the first 320. 865 ops were never offline-cacheable.
+- What: an opt-in `GET /api/kiosk/offline-snapshot?working_set=1&capacity=N[&since_seq&since_revision]`. Without the flag the legacy response is byte-for-byte unchanged.
+  - `app/mesflow/domain/kiosk_working_set.py` (pure):
+    - priority tiers: ACTIVE_SESSION > RECENT_SCAN (this kiosk's `SCAN_OPERATION` events, 12 h, written by the existing `/api/lookup`, so a cache miss pins the op) > OP_IN_PROGRESS > RECENT_PO (7 d) > ELIGIBLE;
+    - a hard capacity bound;
+    - per-kiosk `seq` + content `revision`;
+    - DELTA (removes numbered before upserts) only against a base the kiosk proves it holds; otherwise an explicit REPLACE (unknown/forged base or capacity change);
+    - removal reasons COMPLETED/CANCELLED/PO_INACTIVE/NOT_STARTABLE/DELETED/EVICTED_CAPACITY;
+    - `alias_flags` computed over ALL operations with qr_identity parity (bit0 stored QR, bit1 code, bit2 ASCII projection).
+  - Repository `OfflineSyncRepository.working_set` runs in one transaction under a per-kiosk advisory lock. `snapshot(include_operations=False)` skips the 1185-row query in this mode. The top-level `revision` = hash(employees revision + ws revision).
+  - Migration **0065_kiosk_working_set**: append-only `kiosk_working_set_manifests`. The downgrade refuses while rows exist (verified on a scratch DB, together with the empty-drop and the re-upgrade).
+- Tests (isolated stack on the default bridge, containers mfws-pg/mfws-api, removed afterwards):
+  - `tests/test_kiosk_working_set_unit.py`: 10 tests. 1246/1185/320, pin on miss, active sessions, completion/partial/reopen/PO closure, cancel/delete, replay/lost ACK/stale base/gap, capacity change, payload bound.
+  - `tests/integration/test_kiosk_working_set_pg.py` runs through the real endpoint and `/api/lookup`.
+  - Results: integration + offline regressions 26 passed; unit/static 1828 passed, 60 skipped, 0 failed.
+  - `test_standby_main_unit` single-head check generalized (0065 now follows 0064).
+- Firmware: ESP #74 (projection resolver, -44 root cause) and stacked ESP #75 (thin REPLACE-only consumer that sends its capacity and merges `alias_flags`). Neither is flashed.
+- NOT deployed. Next steps:
+  - review/merge order: ESP #74, then MESFlow working-set PR, then ESP #75 (retarget to main);
+  - deploy the backend (inert for legacy kiosks) before any firmware that opts in;
+  - device delta apply is future work.
+
 ## Latest handoff — Local Standby OFFLINE acceptance on the real Kimex kiosk laptop (2026-12-04, task dt_766d4852c1df497e)
 - **Branch:** `agent/claude/standby-offline-acceptance-20261204` (base main 8fbc63a). Full report: `standby/docs/OFFLINE-ACCEPTANCE-20261204.md`. Evidence: Dell `task-artifacts/standby-20261204h`.
 - **Verdict:**
