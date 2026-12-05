@@ -160,6 +160,80 @@ def test_html_401_from_a_proxy_is_still_an_auth_failure(agent_env):
 
 
 
+
+# -- review fixes: no redirect following, safe error codes, validated URL ------------------
+def test_redirect_is_refused_and_the_token_never_reaches_the_redirect_target(monkeypatch):
+    """Real HTTP through the default opener: the Agent URL answers 302 to a
+    second local server; that server must never be contacted."""
+    import http.server
+    import threading
+    hits = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.headers.get("Authorization"))
+            self.send_response(200); self.end_headers(); self.wfile.write(b'{"ok":true,"items":[]}')
+
+        def log_message(self, *a):
+            pass
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+
+    class Redirector(Target):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_port}/stolen")
+            self.end_headers()
+
+    agent = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
+    for srv in (target, agent):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("MESFLOW_DEPLOY_AGENT_OTA_URL", f"http://127.0.0.1:{agent.server_port}")
+        monkeypatch.setenv("MESFLOW_DEPLOY_AGENT_TOKEN", TOKEN)
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        with pytest.raises(DeployAgentError) as err:
+            DeployAgentOtaClient().list_jobs()
+        assert (err.value.code, err.value.status) == ("DEPLOY_AGENT_REDIRECT_REFUSED", 502)
+        assert hits == []
+    finally:
+        agent.shutdown(); target.shutdown()
+
+
+@pytest.mark.parametrize("reported,expected", [
+    ("VERSION_CONFLICT", "VERSION_CONFLICT"),
+    ("OTA_ALREADY_RUNNING", "OTA_ALREADY_RUNNING"),
+    (TOKEN, "DEPLOY_AGENT_HTTP_409"),
+    ("Bearer " + TOKEN, "DEPLOY_AGENT_HTTP_409"),
+    ("<script>x</script>", "DEPLOY_AGENT_HTTP_409"),
+    ("", "DEPLOY_AGENT_HTTP_409"),
+])
+def test_only_well_formed_agent_error_codes_are_passed_on(agent_env, reported, expected):
+    with pytest.raises(DeployAgentError) as err:
+        DeployAgentOtaClient(Recorder([(409, {"ok": False, "error": reported})])).list_jobs()
+    assert err.value.code == expected and TOKEN not in repr(err.value.__dict__)
+
+
+@pytest.mark.parametrize("url,usable", [
+    ("http://deploy-agent:8090", True),
+    ("https://agent.example.test/base", True),
+    ("ftp://deploy-agent:8090", False),
+    ("file:///etc/passwd", False),
+    ("http://user:pw@deploy-agent:8090", False),
+    ("http://deploy-agent:8090/?x=1", False),
+    ("deploy-agent:8090", False),
+])
+def test_agent_url_must_be_plain_http_or_https(monkeypatch, url, usable):
+    monkeypatch.setenv("MESFLOW_DEPLOY_AGENT_OTA_URL", url)
+    monkeypatch.setenv("MESFLOW_DEPLOY_AGENT_TOKEN", TOKEN)
+    rec = Recorder([(200, {"ok": True, "items": []})])
+    if usable:
+        assert DeployAgentOtaClient(rec).list_jobs() == []
+    else:
+        with pytest.raises(DeployAgentError) as err:
+            DeployAgentOtaClient(rec).list_jobs()
+        assert err.value.code == "DEPLOY_AGENT_NOT_CONFIGURED" and rec.requests == []
+
 # -- approval routes (mock Agent, mock DB; existing permission_required) --------------------
 class FakeAgent:
     def __init__(self):

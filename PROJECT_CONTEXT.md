@@ -23,6 +23,7 @@
   - no scope expansion; no deploy or OTA without separate approval per checklist stage.
 - **Deployment checklist:** `docs/FIRMWARE_OTA_ADMIN.md` covers stages 0-3 and the rollback table.
 - **CI:** reviewed head d754142 passed (runs 47539854340 PR / 47539849173 push: test + standby-node success).
+- **Independent review (Codex, round 1 on d754142):** CHANGES_REQUESTED. P1: urllib followed redirects and would re-send the Bearer token; Agent `error` strings were passed to responses/audit unchecked. P2: Agent URL not validated. Fixed in `core/deploy_agent_ota.py`: no-redirect opener (3xx → DEPLOY_AGENT_REDIRECT_REFUSED), only `[A-Z][A-Z0-9_]{0,63}` Agent codes passed on, base URL must be plain http(s) without credentials/query. +14 unit tests (53 total, incl. a real local 302 server).
 - **Release:** 71.0.0.405 (release commit = version bump only, on top of the reviewed head); owner approved merge + Stage 0 inert deploy to the VPS PRODUCTION_TEST (mesflow.net) on 2026-12-06. Switch stays 0; no Agent URL/token; no OTA job.
 - **Receipt:** ~/workspace/task-artifacts/mesflow-deploy-405-20261206/RECEIPT.md (deploy outcome recorded there).
 

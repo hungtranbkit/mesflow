@@ -24,8 +24,10 @@ re-importing Settings):
 from __future__ import annotations
 
 import json
+import re
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from typing import Any, Callable
@@ -65,8 +67,24 @@ def sanitize_job(row) -> dict:
     return job
 
 
+_AGENT_ERROR_CODE_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+
+
+def _safe_base_url(value: str) -> str:
+    """Only a plain http(s)://host[:port][/path] base is used; anything else
+    (other schemes, credentials in the URL, query/fragment) counts as not
+    configured, so a mistyped setting can never send the token elsewhere."""
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError:
+        return ""
+    if parts.scheme not in {"http", "https"} or not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment:
+        return ""
+    return value
+
+
 def config() -> dict:
-    base = (os.environ.get("MESFLOW_DEPLOY_AGENT_OTA_URL") or os.environ.get("MESFLOW_DEPLOY_AGENT_URL") or "").strip().rstrip("/")
+    base = _safe_base_url((os.environ.get("MESFLOW_DEPLOY_AGENT_OTA_URL") or os.environ.get("MESFLOW_DEPLOY_AGENT_URL") or "").strip().rstrip("/"))
     try:
         timeout = float(os.environ.get("MESFLOW_DEPLOY_AGENT_OTA_TIMEOUT_SECONDS") or 10)
     except ValueError:
@@ -78,9 +96,21 @@ def config() -> dict:
 Opener = Callable[[urllib.request.Request, float], tuple[int, bytes]]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would follow a redirect and re-send the Authorization header to
+    the new location. The Agent API never redirects, so a 3xx is surfaced as
+    its status and refused by the client instead of being followed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _default_opener(req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:  # noqa: S310 - fixed server-side URL
+        with _OPENER.open(req, timeout=timeout) as response:  # noqa: S310 - validated server-side URL
             return int(response.status), response.read(4 * 1024 * 1024)
     except urllib.error.HTTPError as exc:
         return int(exc.code), exc.read(64 * 1024)
@@ -110,6 +140,8 @@ class DeployAgentOtaClient:
             # Checked before parsing: a proxy in front of the Agent may answer
             # with HTML. Never echo anything about the token itself.
             raise DeployAgentError("DEPLOY_AGENT_AUTH_FAILED", 502)
+        if 300 <= status < 400:
+            raise DeployAgentError("DEPLOY_AGENT_REDIRECT_REFUSED", 502)
         try:
             payload = json.loads((raw or b"{}").decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -117,7 +149,10 @@ class DeployAgentOtaClient:
         if not isinstance(payload, dict):
             raise DeployAgentError("DEPLOY_AGENT_BAD_RESPONSE", 502, f"HTTP {status}")
         if status >= 400 or payload.get("ok") is False:
-            code = str(payload.get("error") or f"DEPLOY_AGENT_HTTP_{status}")[:80]
+            # Only a well-formed error code from the Agent is passed on (it reaches
+            # the browser and audit_logs); anything else becomes a fixed code.
+            reported = str(payload.get("error") or "")
+            code = reported if _AGENT_ERROR_CODE_RE.fullmatch(reported) else f"DEPLOY_AGENT_HTTP_{status}"
             mapped = 404 if status == 404 else 409 if status == 409 else 400 if status == 400 else 502
             raise DeployAgentError(code, mapped)
         return payload
