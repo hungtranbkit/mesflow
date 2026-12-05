@@ -192,9 +192,28 @@ def tier_of(row: Mapping[str, Any], *, active_ids: set[int], scanned_ids: set[in
     return TIER_ELIGIBLE
 
 
+def alias_query_forms(rows: Iterable[Mapping[str, Any]]) -> tuple[list[str], list[str], list[str]]:
+    """(qr forms, code forms, projection forms) -- upper-cased -- that decide
+    the alias_flags of ``rows``. Only operations matching one of them can be a
+    candidate, so the DB needs to return just those rows (not the table)."""
+    qr_forms: set[str] = set()
+    code_forms: set[str] = set()
+    proj_forms: set[str] = set()
+    for row in rows:
+        for _bit, text in scan_forms(row):
+            up = _upper(text)
+            qr_forms.add(up)
+            if up.startswith('WF|OP|') and len(up) > 6:
+                code_forms.add(up[6:])
+                if text.isascii() and text.isprintable():
+                    proj_forms.add(up)
+    return sorted(qr_forms), sorted(code_forms), sorted(proj_forms)
+
+
 def select_working_set(eligible: Sequence[Mapping[str, Any]], capacity: int, *,
                        active_ids: Iterable[int] = (), scanned_at: Mapping[int, float] | None = None,
-                       po_activity_at: Mapping[int, float] | None = None) -> list[dict[str, Any]]:
+                       po_activity_at: Mapping[int, float] | None = None,
+                       active_started_at: Mapping[int, float] | None = None) -> list[dict[str, Any]]:
     """Ordered, bounded working set. Deterministic for identical input.
 
     ``scanned_at``: op id -> epoch of this kiosk's latest scan (recent only).
@@ -211,7 +230,11 @@ def select_working_set(eligible: Sequence[Mapping[str, Any]], capacity: int, *,
     for row in eligible:
         tier = tier_of(row, active_ids=active, scanned_ids=set(scanned), recent_po_ids=set(po_activity))
         op_id = int(row['id'])
-        if tier == TIER_RECENT_SCAN:
+        if tier == TIER_ACTIVE_SESSION:
+            # More open work than slots cannot all fit (hard device bound);
+            # keep the most recently started, report the rest (see repository).
+            recency = float((active_started_at or {}).get(op_id, 0.0))
+        elif tier == TIER_RECENT_SCAN:
             recency = scanned[op_id]
         elif row.get('po_id') is not None:
             recency = po_activity.get(int(row['po_id']), 0.0)

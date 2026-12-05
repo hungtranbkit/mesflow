@@ -272,6 +272,35 @@ def test_recent_scans_cannot_flood_the_working_set():
     assert {u['id'] for u in ins['upserts'] if u['priority'] == 'ACTIVE_SESSION'} == set(tail[:5])
 
 
+def test_targeted_alias_query_equals_whole_table_index():
+    # The repository fetches only rows matching the selected rows' scan forms
+    # (SQL emulated here); flags must equal a whole-table index exactly.
+    import random
+    rnd = random.Random(20261205)
+    parts = ['M', 'm', 'Ã', 'Ê', ' ', 'X', '9']
+    for _ in range(200):
+        rows = []
+        for i in range(rnd.randint(2, 12)):
+            label = 'WF|OP|' + ''.join(rnd.choice(parts) for _ in range(rnd.randint(1, 3)))
+            rows.append({'id': i + 1, 'qr': label if rnd.random() < 0.7 else f'WF|OPID|{i + 1}',
+                         'code': ''.join(rnd.choice(parts) for _ in range(rnd.randint(1, 3)))})
+        selected = rows[: rnd.randint(1, len(rows))]
+        qf, cf, pf = map(set, ws.alias_query_forms(selected))
+        fetched = [r for r in rows if r['qr'].upper() in qf or r['code'].upper() in cf
+                   or (ws.projection_key(r['qr']) or '\0') in pf]
+        full, part = ws.AliasIndex.build(rows), ws.AliasIndex.build(fetched)
+        assert [full.flags(r) for r in selected] == [part.flags(r) for r in selected]
+
+
+def test_active_sessions_beyond_capacity_keep_most_recent():
+    rows = universe()
+    ids = [r['id'] for r in eligible_of(rows)][:12]
+    started = {i: float(k) for k, i in enumerate(ids)}          # later index = started later
+    sel = ws.select_working_set(eligible_of(rows), 8, active_ids=ids, active_started_at=started)
+    assert [r['id'] for r in sel] == list(reversed(ids))[:8]
+    assert all(r['priority'] == 'ACTIVE_SESSION' for r in sel)
+
+
 def test_scan_forms_match_alias_bits():
     assert ws.scan_forms({'qr': 'WF|OP|BÀN', 'code': 'B1'}) == [(1, 'WF|OP|BÀN'), (2, 'WF|OP|B1'), (4, 'WF|OP|BN')]
     assert ws.scan_forms({'qr': 'WF|OPID|7', 'code': ''}) == []

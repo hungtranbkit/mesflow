@@ -136,6 +136,7 @@ def test_replace_only_client_writes_nothing(api, db, ws_graph):
     for _ in range(3):
         body = _ws(api, ws_graph, 5, delta=False)
         assert body['mode'] == 'REPLACE' and body['seq'] is None and body['delta_capable'] is False
+        assert body['active_sessions_omitted'] >= 0 and body['active_sessions_total'] >= body['active_sessions_omitted']
     assert _manifests(db, ws_graph) == []
 
 
