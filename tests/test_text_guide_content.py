@@ -56,6 +56,7 @@ MENU_PAGE_TO_GUIDE = {
     'business-audit': 'business-audit',
     'production-schedule': 'gantt-material-flow',
     'kiosk-management': 'kiosk-management',
+    'firmware-ota': 'kiosk-management',
     'employee-productivity': 'employee-productivity',
     'system-logs': 'system-logs',
     'employees': 'employees',

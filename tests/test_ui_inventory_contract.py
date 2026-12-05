@@ -78,7 +78,7 @@ def _super_admin_pages():
 # --------------------------------------------------------------------- counts
 
 def test_inventory_counts_are_frozen():
-    assert len(SIDEBAR) == 25
+    assert len(SIDEBAR) == 26  # + firmware-ota
     assert len(HIDDEN) == 9
     assert len(STANDALONE) == 4
 

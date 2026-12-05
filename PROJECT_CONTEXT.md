@@ -1,5 +1,34 @@
 # MESFlow project snapshot — 2026-12-04
 
+## Latest handoff — Firmware & OTA approval UI, MINIMAL scope (2026-12-05, branch feat/firmware-ota-approval-minimal-20261205, from main abfec2b, draft PR #95 https://github.com/hungtranbkit/mesflow/pull/95; code+checklist at ef654ce). NOT deployed, no OTA performed
+- **Scope:** a user scope correction replaced the broader PR #94 (branch feat/firmware-ota-admin-20261205, kept intact, not merged) with a minimal admin approval step in front of the EXISTING Deploy Agent OTA workflow.
+- **Excluded on purpose:** no schema change, no new OTA engine, no RBAC model change, no compose.test/mock-agent infrastructure.
+- **Files:**
+  - `web/firmware_ota.py`: 4 routes, existing `permission_required` (view = `ota.view`, approve = `ota.deploy`, cancel = `ota.control`), existing `AuditRepository`;
+  - `core/deploy_agent_ota.py`: server-to-server Agent client;
+  - `core/firmware_package.py`: legacy-ota validator;
+  - `static/pages/firmware-ota.js`;
+  - wiring: app.py (2 lines), app.js (menu + PAGE_PERMISSION), app.html (script tag), compose.yml (4 inert env vars), ui-inventory (+1 page, canonical null), 2 contract-test lines;
+  - `docs/FIRMWARE_OTA_ADMIN.md`.
+- **Gates:** package validation, target cap (default 1), per-target checks, kill switch (default off), typed confirmation, instance VERIFIED. The APPROVED audit row is mandatory before the Agent call; outcome audit rows are best-effort (`audit_incomplete`).
+- **Tests run:**
+  - `tests/test_firmware_ota_unit.py`: 39 passed;
+  - contract tests reading the wired files: 594 run, 2 failures, both baseline (`test_autologin_guard_unit` x2, also failing on main abfec2b in the mesflow-test:404 image);
+  - browser render with mocked API: OK.
+  - NOT run on this branch: PostgreSQL integration and full Playwright (PR #94 ran them for the larger variant: all passed).
+- **Owner decisions (2026-12-05):**
+  - draft PR #95 approved;
+  - PR #94 kept as REFERENCE only (not merged, not expanded);
+  - preserve the existing authorization and audit controls;
+  - no scope expansion; no deploy or OTA without separate approval per checklist stage.
+- **Deployment checklist:** `docs/FIRMWARE_OTA_ADMIN.md` covers stages 0-3 and the rollback table.
+- **CI:** reviewed head d754142 passed (runs 47539854340 PR / 47539849173 push: test + standby-node success).
+- **Independent review (Codex, round 1 on d754142):** CHANGES_REQUESTED. P1: urllib followed redirects and would re-send the Bearer token; Agent `error` strings were passed to responses/audit unchecked. P2: Agent URL not validated. Fixed in `core/deploy_agent_ota.py`: no-redirect opener (3xx → DEPLOY_AGENT_REDIRECT_REFUSED), only `[A-Z][A-Z0-9_]{0,63}` Agent codes passed on, base URL must be plain http(s) without credentials/query. +14 unit tests (53 total, incl. a real local 302 server).
+- **Codex round 2 on e28b3bc:** CHANGES_REQUESTED (P1 nested device `error` could carry an echoed token; P1 http allowed). Fixed: token redacted from the raw Agent response before parsing; `http` only to Docker service names/loopback/private/tailnet 100.64/10, else https required. 60 unit tests.
+- **Codex round 3 on 7b44e56:** CHANGES_REQUESTED (P1: byte-level redaction missed a JSON \u-escaped token). Fixed: recursive redaction of every decoded string/key after parsing, before the error code or any field is read. 61 unit tests.
+- **Release:** 71.0.0.405 (release commit = version bump only, on top of the reviewed head); owner approved merge + Stage 0 inert deploy to the VPS PRODUCTION_TEST (mesflow.net) on 2026-12-06. Switch stays 0; no Agent URL/token; no OTA job.
+- **Receipt:** ~/workspace/task-artifacts/mesflow-deploy-405-20261206/RECEIPT.md (deploy outcome recorded there).
+
 ## Latest handoff — Offline-sync idempotency scoped to the kiosk identity (2026-12-05, branch fix/kiosk-idempotency-identity-scope-20261205, PR #92, release 71.0.0.404, migration 0067)
 - **Root cause (proven on PRODUCTION_TEST, read-only):** Máy 1 (fc0c33a9…) and Máy 2 (0f2d2ad3…) both carry the DEVICE_ID label `ESP32-KIOSK-001`. Firmware builds `client_event_id = <DEVICE_ID>-<counter>`.
   - kiosk_client_events was UNIQUE(client_event_id) globally, and `process_event` looked rows up by client_event_id alone.
