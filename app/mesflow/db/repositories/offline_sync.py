@@ -231,7 +231,7 @@ class OfflineSyncRepository:
                 # newest MANIFEST_RETENTION bases; older ones => REPLACE.
                 cur.execute("""DELETE FROM kiosk_working_set_manifests
                     WHERE kiosk_id=%s AND seq <= %s""", (kiosk_id, seq - ws.MANIFEST_RETENTION))
-            return seq, entries, revision, instructions
+            return base, seq, entries, revision, instructions
 
         # 1) Selection. REPLACE-only kiosks (all current firmware) write
         #    nothing and take no lock. DELTA-capable kiosks select AND publish
@@ -287,12 +287,13 @@ class OfflineSyncRepository:
                 for row in selected:
                     row['alias_flags'] = index.flags(row)
                 if delta:
-                    seq, entries, revision, instructions = bookkeep(
+                    base, seq, entries, revision, instructions = bookkeep(
                         cur, eligible, selected, {int(r['id']) for r in eligible}, {int(r['id']) for r in selected})
         eligible_ids = {int(r['id']) for r in eligible}
         selected_ids = {int(r['id']) for r in selected}
         active_eligible = {i for i in active_at if i in eligible_ids}
         if not delta:
+            base = None
             seq = None
             entries, revision, instructions = ws.plan(selected, capacity, base=None,
                                                       eligible_ids=eligible_ids, state={})
