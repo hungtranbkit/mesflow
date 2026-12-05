@@ -25,6 +25,7 @@ from mesflow.web.report_engine import bp as report_engine_bp
 from mesflow.web.kiosk import bp as kiosk_bp
 from mesflow.web.kiosk_v2 import bp as kiosk_v2_bp
 from mesflow.web.internal_ota import bp as internal_ota_bp
+from mesflow.web.firmware_ota import bp as firmware_ota_bp
 from mesflow.web.users import bp as users_bp
 from mesflow.web.standby import bp as standby_bp
 from mesflow.web.action_logging import bp as action_logging_bp, begin_request, finish_request, unhandled_error
@@ -190,6 +191,7 @@ def create_app():
     app.register_blueprint(kiosk_bp)
     app.register_blueprint(kiosk_v2_bp)
     app.register_blueprint(internal_ota_bp)
+    app.register_blueprint(firmware_ota_bp)
     app.register_blueprint(users_bp)
     app.register_blueprint(standby_bp)
     app.register_blueprint(action_logging_bp)

@@ -8,7 +8,7 @@ const resources={
  operations:{title:'Operation',fields:['production_order_id','part_id','code','name','status','sort_order']},
  templates:{title:'Template',fields:['code','name','product','version','active']}
 };
-const PAGE_PERMISSION={overview:'overview.view',dashboard:'dashboard.view','production-orders':'po.view',templates:'template.view','session-management':'session.view','session-exceptions':'exceptions.view','rework-queue':'rework.view','production-trace':'session.view','business-audit':'business_audit.view','production-schedule':'material_flow.view','kiosk-management':'kiosk.view','system-logs':'logs.view',employees:'employees.view','qr-print':'qr.view',equipment:'equipment.view',users:'users.view','working-calendar':'calendar.view','employee-productivity':'session.view','daily-dashboard-kiosk':'dashboard.view'};
+const PAGE_PERMISSION={overview:'overview.view',dashboard:'dashboard.view','production-orders':'po.view',templates:'template.view','session-management':'session.view','session-exceptions':'exceptions.view','rework-queue':'rework.view','production-trace':'session.view','business-audit':'business_audit.view','production-schedule':'material_flow.view','kiosk-management':'kiosk.view','firmware-ota':'ota.view','system-logs':'logs.view',employees:'employees.view','qr-print':'qr.view',equipment:'equipment.view',users:'users.view','working-calendar':'calendar.view','employee-productivity':'session.view','daily-dashboard-kiosk':'dashboard.view'};
 const hasPermission=(code)=>{const r=String(window.MESFLOW_USER?.role||'').toLowerCase();return r==='admin'||r==='super_admin'||(window.MESFLOW_USER?.permissions||[]).includes(code)};
 // SUPER_ADMIN / IT System Console pages (task spec section 3/5/20): deliberately
 // NOT driven by PAGE_PERMISSION/hasPermission() -- that helper gives 'admin' a
@@ -31,6 +31,7 @@ const menu=[
     {page:'rework-queue',label:'Hàng chờ sửa',hint:'Sản phẩm lỗi chờ sửa hoặc loại, gom theo Part'},
     {page:'production-schedule',label:'Gantt & Material Flow',hint:'Kế hoạch chi tiết và dòng vật liệu'},
     {page:'kiosk-management',label:'Trạm kiosk',hint:'Đăng ký, sức khỏe, action log và lỗi theo trạm'},
+    {page:'firmware-ota',label:'Firmware & OTA',hint:'Duyệt job OTA của Deploy Agent và xem trạng thái từng kiosk ESP'},
     {page:'employee-productivity',label:'Báo cáo năng suất nhân viên',hint:'Trung bình % hoàn thành phiên làm việc theo từng nhân viên'}
   ]},
   {label:'Danh mục',items:[
