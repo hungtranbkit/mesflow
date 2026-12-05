@@ -1,5 +1,22 @@
 # MESFlow project snapshot — 2026-12-04
 
+## Latest handoff — Firmware & OTA approval UI, MINIMAL scope (2026-12-05, branch feat/firmware-ota-approval-minimal-20261205, from main abfec2b). NOT deployed, no OTA performed
+- **Scope:** a user scope correction replaced the broader PR #94 (branch feat/firmware-ota-admin-20261205, kept intact, not merged) with a minimal admin approval step in front of the EXISTING Deploy Agent OTA workflow.
+- **Excluded on purpose:** no schema change, no new OTA engine, no RBAC model change, no compose.test/mock-agent infrastructure.
+- **Files:**
+  - `web/firmware_ota.py`: 4 routes, existing `permission_required` (view = `ota.view`, approve = `ota.deploy`, cancel = `ota.control`), existing `AuditRepository`;
+  - `core/deploy_agent_ota.py`: server-to-server Agent client;
+  - `core/firmware_package.py`: legacy-ota validator;
+  - `static/pages/firmware-ota.js`;
+  - wiring: app.py (2 lines), app.js (menu + PAGE_PERMISSION), app.html (script tag), compose.yml (4 inert env vars), ui-inventory (+1 page, canonical null), 2 contract-test lines;
+  - `docs/FIRMWARE_OTA_ADMIN.md`.
+- **Gates:** package validation, target cap (default 1), per-target checks, kill switch (default off), typed confirmation, instance VERIFIED. The APPROVED audit row is mandatory before the Agent call; outcome audit rows are best-effort (`audit_incomplete`).
+- **Tests run:**
+  - `tests/test_firmware_ota_unit.py`: 39 passed;
+  - contract tests reading the wired files: 594 run, 2 failures, both baseline (`test_autologin_guard_unit` x2, also failing on main abfec2b in the mesflow-test:404 image);
+  - browser render with mocked API: OK.
+  - NOT run on this branch: PostgreSQL integration and full Playwright (PR #94 ran them for the larger variant: all passed).
+
 ## Latest handoff — Offline-sync idempotency scoped to the kiosk identity (2026-12-05, branch fix/kiosk-idempotency-identity-scope-20261205, PR #92, release 71.0.0.404, migration 0067)
 - **Root cause (proven on PRODUCTION_TEST, read-only):** Máy 1 (fc0c33a9…) and Máy 2 (0f2d2ad3…) both carry the DEVICE_ID label `ESP32-KIOSK-001`. Firmware builds `client_event_id = <DEVICE_ID>-<counter>`.
   - kiosk_client_events was UNIQUE(client_event_id) globally, and `process_event` looked rows up by client_event_id alone.
