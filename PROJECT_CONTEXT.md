@@ -1,6 +1,6 @@
 # MESFlow project snapshot — 2026-12-04
 
-## Latest handoff — Firmware & OTA approval UI, MINIMAL scope (2026-12-05, branch feat/firmware-ota-approval-minimal-20261205, from main abfec2b). NOT deployed, no OTA performed
+## Latest handoff — Firmware & OTA approval UI, MINIMAL scope (2026-12-05, branch feat/firmware-ota-approval-minimal-20261205, from main abfec2b, draft PR #95 https://github.com/hungtranbkit/mesflow/pull/95; code+checklist at ef654ce). NOT deployed, no OTA performed
 - **Scope:** a user scope correction replaced the broader PR #94 (branch feat/firmware-ota-admin-20261205, kept intact, not merged) with a minimal admin approval step in front of the EXISTING Deploy Agent OTA workflow.
 - **Excluded on purpose:** no schema change, no new OTA engine, no RBAC model change, no compose.test/mock-agent infrastructure.
 - **Files:**
@@ -16,6 +16,16 @@
   - contract tests reading the wired files: 594 run, 2 failures, both baseline (`test_autologin_guard_unit` x2, also failing on main abfec2b in the mesflow-test:404 image);
   - browser render with mocked API: OK.
   - NOT run on this branch: PostgreSQL integration and full Playwright (PR #94 ran them for the larger variant: all passed).
+- **Owner decisions (2026-12-05):**
+  - draft PR #95 approved;
+  - PR #94 kept as REFERENCE only (not merged, not expanded);
+  - preserve the existing authorization and audit controls;
+  - no scope expansion; no deploy or OTA without separate approval per checklist stage.
+- **Deployment checklist:** `docs/FIRMWARE_OTA_ADMIN.md` covers stages 0-3 and the rollback table.
+- **Next:**
+  - wait for CI (PostgreSQL Docker Tests) on the PR head;
+  - owner review, then a release version bump;
+  - Stage 0 inert deploy only after approval.
 
 ## Latest handoff — Offline-sync idempotency scoped to the kiosk identity (2026-12-05, branch fix/kiosk-idempotency-identity-scope-20261205, PR #92, release 71.0.0.404, migration 0067)
 - **Root cause (proven on PRODUCTION_TEST, read-only):** Máy 1 (fc0c33a9…) and Máy 2 (0f2d2ad3…) both carry the DEVICE_ID label `ESP32-KIOSK-001`. Firmware builds `client_event_id = <DEVICE_ID>-<counter>`.
