@@ -147,7 +147,7 @@ def test_archive_workflow_moves_verifies_and_reupgrades(scratch):
         with pytest.raises(psycopg.Error):
             c.execute(f'DELETE FROM {archives[0]}.standby_audit')      # trigger travelled with the table
     assert moved == before and fn == [archives[0]]
-    r = _alembic('upgrade', 'head', dsn=dsn)
+    r = _alembic('upgrade', '0064_local_standby', dsn=dsn)   # re-upgrade 0064 itself (later heads add other tables)
     assert r.returncode == 0, r.stderr[-2000:]
     v, counts, archives2, fn = _state(dsn)
     assert v == '0064_local_standby' and set(counts) == set(TABLES) and not any(counts.values())
@@ -189,7 +189,9 @@ def test_older_image_cannot_boot_on_0064_so_rollback_is_flag_off(scratch):
     old = '/tmp/mig-before-0064'
     shutil.rmtree(old, ignore_errors=True)
     shutil.copytree(APP_DIR + '/migrations', old + '/migrations')
-    os.remove(old + '/migrations/versions/0064_local_standby.py')
+    for name in os.listdir(old + '/migrations/versions'):   # an image before 0064 has none of 0064+
+        if name[:4].isdigit() and int(name[:4]) >= 64:
+            os.remove(old + '/migrations/versions/' + name)
     shutil.copy(APP_DIR + '/alembic.ini', old + '/alembic.ini')
     e = dict(os.environ, DATABASE_URL=dsn, PYTHONPATH=APP_DIR)
     r = subprocess.run(['alembic', 'upgrade', 'head'], cwd=old, env=e, capture_output=True, text=True, timeout=300)

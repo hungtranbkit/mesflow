@@ -89,7 +89,7 @@ class KioskRepositoryLookup:
         except NotFoundError:
             return None
         return fetch_one("SELECT id,employee_no,name,qr FROM employees WHERE id=%s",(employee_id,))
-    OPERATION_FIELDS=("o.id,o.code,o.name,o.qr,o.is_rework_op,o.operation_type,o.parent_operation_id,"
+    OPERATION_FIELDS=("o.id,o.code,o.name,o.qr,o.status,o.is_rework_op,o.operation_type,o.parent_operation_id,"
         "o.requires_setup,o.setup_completed_at,p.code part_code,po.code po_code,po.status po_status,"
         "CASE WHEN strpos(upper(o.code),upper(p.code))>0 THEN o.code "
         "ELSE p.code||'-'||o.code END display_key")
@@ -393,6 +393,21 @@ def _legacy_kiosk_identity(body=None):
     row, _token = KioskRepository().bind_legacy(bind_body, request.remote_addr or '')
     return row
 
+def _token_verified_kiosk_uuid():
+    """Canonical device_uuid of an ACTIVE kiosk whose X-Kiosk-Token verifies,
+    else None. Read-only: never registers or binds (unlike the legacy resolver)."""
+    token=str(request.headers.get('X-Kiosk-Token') or '').strip()
+    if not token: return None
+    from mesflow.db.connection import fetch_one
+    for header in ('X-Device-UUID','X-Device-ID'):
+        cand=str(request.headers.get(header) or '').strip()
+        if not cand: continue
+        row=fetch_one("SELECT device_uuid,status,token_hash FROM kiosk_identities WHERE device_uuid=%s LIMIT 1",(cand,))
+        if row:
+            ok=str(row.get('status') or '').upper()=='ACTIVE' and KioskRepository.token_matches(row.get('token_hash'),token)
+            return str(row['device_uuid']) if ok else None
+    return None
+
 def _kiosk_token_state(identity):
     """'ok' | 'missing' | 'mismatch' for THIS identity's X-Kiosk-Token."""
     import hashlib,hmac
@@ -670,7 +685,31 @@ def kiosk_offline_snapshot():
         body={'device_id':request.headers.get('X-Device-ID','')}
         identity=_require_device_token(_legacy_kiosk_identity(body))
         station=fetch_one("SELECT code FROM stations WHERE id=%s",(identity.get('station_id'),)) if identity.get('station_id') else None
-        return jsonify(ok=True,**OfflineSyncRepository().snapshot(str(identity['device_uuid']),str((station or {}).get('code') or '')))
+        station_code=str((station or {}).get('code') or '')
+        ws_flag=str(request.args.get('working_set') or '')
+        if ws_flag not in ('','0','1'):
+            return jsonify(ok=False,error='working_set must be 1 (or absent/0 for the legacy snapshot)',code='BAD_WORKING_SET_REQUEST'),400
+        if ws_flag=='1':
+            # Opt-in server-owned working set (kiosk_working_set). Legacy
+            # callers never send the flag and get the unchanged snapshot.
+            from mesflow.domain.kiosk_working_set import WorkingSetRequestError,parse_capacity,parse_delta,parse_since
+            try:
+                capacity=parse_capacity(request.args.get('capacity'))
+                delta=parse_delta(request.args.get('delta'))
+                since=parse_since(request.args.get('since_seq'),request.args.get('since_revision'))
+                if since and not delta: raise WorkingSetRequestError('since_* requires delta=1')
+            except WorkingSetRequestError as exc:
+                return jsonify(ok=False,error=str(exc),code='BAD_WORKING_SET_REQUEST'),400
+            full=OfflineSyncRepository().snapshot(str(identity['device_uuid']),station_code,include_operations=False)
+            full.pop('operations',None)  # operations live only in working_set
+            full['working_set']=OfflineSyncRepository().working_set(
+                str(identity['device_uuid']),station_code,capacity,since,delta=delta)
+            # One revision label for the whole payload (employees + working
+            # set); devices echo it on offline events for audit only.
+            import hashlib as _hashlib
+            full['revision']=_hashlib.sha256(f"{full['revision']}:{full['working_set']['revision']}".encode()).hexdigest()[:20]
+            return jsonify(ok=True,**full)
+        return jsonify(ok=True,**OfflineSyncRepository().snapshot(str(identity['device_uuid']),station_code))
     except Exception as exc:return err(exc)
 
 @bp.get('/kiosk-management/overview')
@@ -829,7 +868,14 @@ def legacy_lookup():
             key=qr.split('|')[-1]
             row=KioskRepositoryLookup.operation(qr,key)
             if not row: raise NotFoundError('operation not found')
-            if device: KioskEventRepository().ingest({'event_uuid':f'{device}-SCAN-OP-{uuid.uuid4()}','device_uuid':device,'event_type':'SCAN_OPERATION','severity':'INFO','message':f"Quét OP {row['code']}",'operation_id':row['id'],'payload':{'qr':qr}})
+            if device:
+                payload={'qr':qr}
+                # Only a kiosk that PROVES its identity (token) may steer its
+                # own cache recency; the raw header of this anonymous endpoint
+                # never can (it is still logged as before).
+                verified=_token_verified_kiosk_uuid()
+                if verified: payload['kiosk_uuid']=verified
+                KioskEventRepository().ingest({'event_uuid':f'{device}-SCAN-OP-{uuid.uuid4()}','device_uuid':device,'event_type':'SCAN_OPERATION','severity':'INFO','message':f"Quét OP {row['code']}",'operation_id':row['id'],'payload':payload})
             # BUG (found 2026-08-22): this is the endpoint the ESP32 kiosk actually
             # calls to validate an OP QR (/api/kiosk-web/scan's po_status check
             # never runs here). Without this, scanning an Operation whose PO has
@@ -840,7 +886,14 @@ def legacy_lookup():
             # the async offline-sync path, long after the worker had moved on.
             if str(row.get('po_status') or '').upper()!='IN_PROGRESS':
                 raise ConflictError(f"PO {row.get('po_code') or ''} chưa Start hoặc đang tạm dừng")
-            return jsonify(ok=True,type='operation',operation={'id':row['id'],'code':row['code'],'name':row['name'],'qr':row['qr'],'po':row['po_code'],'part':row['part_code']})
+            # Additive (old firmware filters them out): the op's own status so a
+            # kiosk never caches a terminal op it learned online, and the same
+            # ambiguity evidence the working set carries, judged by the real
+            # resolver over every operation.
+            from mesflow.domain.kiosk_working_set import operation_alias_flags
+            return jsonify(ok=True,type='operation',operation={'id':row['id'],'code':row['code'],'name':row['name'],'qr':row['qr'],'po':row['po_code'],'part':row['part_code'],
+                'status':row.get('status'),'po_status':row.get('po_status'),'alias_flags':operation_alias_flags(row),
+                'cacheable':OfflineSyncRepository().cacheable(int(row['id']))})
         raise ValueError('unsupported qr')
     except Exception as exc:return err(exc)
 

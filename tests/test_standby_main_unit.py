@@ -82,9 +82,14 @@ def test_migration_0064_is_additive_and_follows_0063():
     assert 'IN ACCESS EXCLUSIVE MODE' in down and 'raise StandbyDowngradeRefused' in down
     assert down.index('LOCK TABLE') < down.index('SELECT count(*)') < down.index('DROP TABLE')
     assert "mode != 'archive'" in down and 'SET SCHEMA' in down
-    heads = [p.name for p in (ROOT / 'app/migrations/versions').glob('*.py')
-             if '"0064_local_standby"' in p.read_text() and 'down_revision' in p.read_text() and p.name != '0064_local_standby.py']
-    assert heads == []                                          # nobody else builds on 0064 yet: single head
+    # Linear history, single head: no revision has two children, and 0064 has
+    # exactly one (0065 kiosk working set builds on it).
+    parents = [m.group(1) for p in (ROOT / 'app/migrations/versions').glob('*.py')
+               for m in [re.search(r'^down_revision = "([^"]+)"', p.read_text(), re.M)] if m]
+    assert len(parents) == len(set(parents))
+    children = [p.name for p in (ROOT / 'app/migrations/versions').glob('*.py')
+                if re.search(r'^down_revision = "0064_local_standby"', p.read_text(), re.M)]
+    assert children == ['0065_kiosk_working_set_manifests.py']
 
 
 def test_standby_node_is_not_shipped_in_the_production_image():
