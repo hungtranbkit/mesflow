@@ -185,7 +185,7 @@ def test_duplicate_offline_event_detected(db, seeded_factory):
         # UNIQUE constraint through normal INSERTs -- dropping it here
         # proves the audit catches a bypass, same reasoning as the
         # partial-unique-index test above.
-        cur.execute('ALTER TABLE kiosk_client_events DROP CONSTRAINT IF EXISTS kiosk_client_events_client_event_id_key')
+        cur.execute('ALTER TABLE kiosk_client_events DROP CONSTRAINT IF EXISTS uq_kiosk_client_event_identity')
     try:
         with db.cursor() as cur:
             for i in range(2):
@@ -198,7 +198,7 @@ def test_duplicate_offline_event_detected(db, seeded_factory):
     finally:
         with db.cursor() as cur:
             cur.execute('DELETE FROM kiosk_client_events WHERE client_event_id=%s', (client_event_id,))
-            cur.execute('ALTER TABLE kiosk_client_events ADD CONSTRAINT kiosk_client_events_client_event_id_key UNIQUE(client_event_id)')
+            cur.execute('ALTER TABLE kiosk_client_events ADD CONSTRAINT uq_kiosk_client_event_identity UNIQUE(kiosk_id,client_event_id)')
 
 
 def test_inactive_kiosk_with_live_status_detected(db):

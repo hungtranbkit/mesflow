@@ -112,6 +112,35 @@ def _event_time(value: Any, quality: str, epoch: Any = None):
         return None
 
 
+def scoped_request_id(kiosk_id: str, event_id: str) -> str:
+    """Business idempotency key of one device's event, namespaced by the
+    authenticated kiosk identity.
+
+    client_event_id is chosen by the DEVICE and is only unique per device: the
+    firmware builds it from its configured DEVICE_ID label and a local counter
+    (``ESP32-KIOSK-001-0000000006``). Two physical boards that carry the same
+    label therefore send the same ids for different work. The raw id is still
+    used first (unchanged for every non-colliding kiosk and for every row
+    written before this fix); this scoped key is used only when the raw key is
+    provably held by another kiosk.
+    """
+    return f'kiosk:{kiosk_id}:{event_id}'
+
+
+def _raw_key_taken_by_other_action(request_id: str, action: str) -> bool:
+    """True when the raw key already holds a DIFFERENT action (another kiosk's
+    START vs this kiosk's FINISH, say). WorkSessionRepository._replay() would
+    raise a ConflictError there, which the retry lifecycle would treat as
+    retryable forever; such a key is simply not ours."""
+    row = fetch_one('SELECT action FROM kiosk_idempotency WHERE request_id=%s', (request_id,))
+    return bool(row) and str(row.get('action') or '').upper() != action
+
+
+def _session_of(output: dict[str, Any]) -> dict[str, Any]:
+    session = output.get('session') if isinstance(output, dict) else None
+    return session if isinstance(session, dict) else {}
+
+
 class OfflineSyncRepository:
     """Process durable kiosk events using production API idempotency keys.
 
@@ -323,8 +352,75 @@ class OfflineSyncRepository:
             **instructions,
         }
 
-    def _existing(self, event_id: str):
-        return fetch_one('SELECT * FROM kiosk_client_events WHERE client_event_id=%s', (event_id,))
+    def _existing(self, kiosk_id: str, event_id: str):
+        # Idempotency is per authenticated kiosk identity (migration 0067):
+        # the same client_event_id from a DIFFERENT kiosk is a different event.
+        return fetch_one('SELECT * FROM kiosk_client_events WHERE kiosk_id=%s AND client_event_id=%s',
+                         (kiosk_id, event_id))
+
+    @staticmethod
+    def _business_once(kiosk_id: str, event_id: str, action: str, call, is_ours) -> dict[str, Any]:
+        """Run a START/FINISH business call keyed first by the raw event id,
+        then by the kiosk-scoped key when the raw key provably belongs to
+        another kiosk.
+
+        The raw attempt keeps exactly-once for every retry of an event
+        processed before this fix (its outcome is stored under the raw key).
+        It is NOT ours when the stored replay is another kiosk's outcome
+        (``is_ours`` false) or when the raw key already holds a different
+        action. The action is checked again after a locked ConflictError,
+        because another kiosk may claim the key between the pre-check and
+        WorkSessionRepository's advisory lock; any other ConflictError is the
+        genuine business result and is re-raised unchanged."""
+        scoped = scoped_request_id(kiosk_id, event_id)
+        if _raw_key_taken_by_other_action(event_id, action):
+            return call(scoped)
+        try:
+            output = call(event_id)
+        except ConflictError:
+            if _raw_key_taken_by_other_action(event_id, action):
+                return call(scoped)
+            raise
+        if output.get('idempotent_replay') and not is_ours(output):
+            output = call(scoped)
+        return output
+
+    @classmethod
+    def _start_once(cls, kiosk_id: str, event_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        # A raw-key START replay is ours only if it opened a session for THIS
+        # identity; otherwise it is another device's session and must never be
+        # adopted.
+        return cls._business_once(
+            kiosk_id, event_id, 'START',
+            lambda key: WorkSessionRepository().start({**data, 'request_id': key, 'device_uuid': kiosk_id}),
+            lambda out: str(_session_of(out).get('device_uuid') or '') == kiosk_id)
+
+    @classmethod
+    def _finish_once(cls, kiosk_id: str, event_id: str, session_id: int, data: dict[str, Any]) -> dict[str, Any]:
+        # A raw-key FINISH replay is ours only if it closed the very session
+        # this event targets.
+        return cls._business_once(
+            kiosk_id, event_id, 'FINISH',
+            lambda key: WorkSessionRepository().finish(session_id, {**data, 'request_id': key}),
+            lambda out: _positive_int(_session_of(out).get('id')) == int(session_id))
+
+    @staticmethod
+    def _ingest_telemetry(kiosk_id: str, event_id: str, record: dict[str, Any]) -> dict[str, Any]:
+        """kiosk_events.event_uuid is globally UNIQUE and its ON CONFLICT only
+        bumps received_at, so a colliding id from another kiosk would be
+        swallowed into that kiosk's row. Keep the raw id unless another device
+        owns it: checked before the insert (common case, never touches the
+        other row) and again on the returned row, which also covers two kiosks
+        racing for the same new id."""
+        from mesflow.db.repositories.analytics import KioskEventRepository
+        repo = KioskEventRepository()
+        owner = fetch_one('SELECT device_uuid FROM kiosk_events WHERE event_uuid=%s', (event_id,))
+        if owner and str(owner.get('device_uuid') or '') != kiosk_id:
+            return repo.ingest({**record, 'event_uuid': scoped_request_id(kiosk_id, event_id), 'device_uuid': kiosk_id})
+        row = repo.ingest({**record, 'event_uuid': event_id, 'device_uuid': kiosk_id})
+        if str((row or {}).get('device_uuid') or '') != kiosk_id:
+            row = repo.ingest({**record, 'event_uuid': scoped_request_id(kiosk_id, event_id), 'device_uuid': kiosk_id})
+        return row
 
     def _record(self, kiosk_id: str, event: dict[str, Any], payload_hash: str,
                 status: str, result: dict[str, Any], session_id: int | None = None,
@@ -348,7 +444,7 @@ class OfflineSyncRepository:
                         boot_id,snapshot_revision,source,status,reason_code,reason,server_session_id,
                         payload_json,result_json,processed_at)
                       VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP)
-                      ON CONFLICT(client_event_id) DO UPDATE SET
+                      ON CONFLICT(kiosk_id, client_event_id) DO UPDATE SET
                         attempt_count=kiosk_client_events.attempt_count+1,
                         last_attempt_at=CURRENT_TIMESTAMP,
                         status=CASE WHEN kiosk_client_events.status IN ('accepted','duplicate')
@@ -373,7 +469,7 @@ class OfflineSyncRepository:
             # posting the EXACT same event concurrently can both pass the
             # `existing = self._existing(event_id)` check above (neither has
             # committed yet -- plain SELECT, no lock) and both reach this
-            # INSERT. `ON CONFLICT(client_event_id)` only arbitrates THAT
+            # INSERT. `ON CONFLICT(kiosk_id, client_event_id)` only arbitrates THAT
             # constraint; kiosk_client_events also has a separate
             # UNIQUE(kiosk_id, local_sequence) constraint
             # (uq_kiosk_client_event_sequence), which the loser of the race
@@ -390,7 +486,7 @@ class OfflineSyncRepository:
             # genuine conflict between two DIFFERENT events racing for the
             # same (kiosk_id, local_sequence) slot -- a real client protocol
             # bug, not safe to swallow, so it re-raises.
-            if self._existing(str(event['client_event_id'])) is None:
+            if self._existing(kiosk_id, str(event['client_event_id'])) is None:
                 raise
 
     def process_event(self, kiosk_id: str, station_id: int | None, event: dict[str, Any]) -> dict[str, Any]:
@@ -400,7 +496,7 @@ class OfflineSyncRepository:
         event = dict(event)
         event['client_event_id'] = event_id
         payload_hash = _canonical_hash(event)
-        existing = self._existing(event_id)
+        existing = self._existing(kiosk_id, event_id)
         # 'retryable' KHÔNG phải trạng thái cuối -- đó là cả điểm của nó. Dòng
         # ở trạng thái này phải được XỬ LÝ LẠI, không được coi là bản sao và
         # trả về ngay. Thiếu đúng chỗ này thì vòng đời retry chỉ ghi được nhật
@@ -478,10 +574,10 @@ class OfflineSyncRepository:
                     raise NotFoundError('employee missing or inactive')
                 if not operation:
                     raise NotFoundError('operation missing')
-                output = WorkSessionRepository().start({
-                    'request_id': event_id, 'employee_id': employee['id'],
+                output = self._start_once(kiosk_id, event_id, {
+                    'employee_id': employee['id'],
                     'operation_id': operation['id'], 'station_id': station_id,
-                    'device_uuid': kiosk_id, 'occurred_at': occurred_at,
+                    'occurred_at': occurred_at,
                 })
                 session_id = int(output['session']['id'])
             elif kind == 'FINISH':
@@ -496,8 +592,7 @@ class OfflineSyncRepository:
                     if not start or not start.get('server_session_id'):
                         raise ConflictError('offline START chưa được đồng bộ')
                     session_id = int(start['server_session_id'])
-                output = WorkSessionRepository().finish(session_id, {
-                    'request_id': event_id,
+                output = self._finish_once(kiosk_id, event_id, session_id, {
                     'good_qty': event.get('good_qty', 0),
                     'defect_qty': event.get('defect_qty', 0),
                     'rework_qty': event.get('repairable_qty', event.get('rework_qty', 0)),
@@ -520,9 +615,8 @@ class OfflineSyncRepository:
                 # notification), on top of this method's own kiosk_client_events
                 # dedup above -- belt and suspenders across a retry AND a
                 # legitimate replay from a different sync path.
-                from mesflow.db.repositories.analytics import KioskEventRepository
-                telemetry = KioskEventRepository().ingest({
-                    'event_uuid': event_id, 'device_uuid': kiosk_id, 'station_id': station_id,
+                telemetry = self._ingest_telemetry(kiosk_id, event_id, {
+                    'station_id': station_id,
                     'event_type': kind, 'severity': str(event.get('severity') or 'INFO'),
                     'message': str(event.get('message') or ''), 'payload': event,
                 })
@@ -531,7 +625,7 @@ class OfflineSyncRepository:
             else:
                 raise ValueError('event_type is required')
         except BUSINESS_ERRORS as exc:
-            attempts = int((self._existing(event_id) or {}).get('attempt_count') or 0)
+            attempts = int((self._existing(kiosk_id, event_id) or {}).get('attempt_count') or 0)
             if _is_retryable(exc) and attempts < MAX_RETRY_ATTEMPTS:
                 # Máy chủ GIỮ dòng ở trạng thái retryable kèm lý do (nhìn thấy
                 # được), còn thiết bị nhận 'transient' -- đúng thứ firmware

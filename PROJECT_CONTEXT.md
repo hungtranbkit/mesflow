@@ -1,5 +1,25 @@
 # MESFlow project snapshot — 2026-12-04
 
+## Latest handoff — Offline-sync idempotency scoped to the kiosk identity (2026-12-05, branch fix/kiosk-idempotency-identity-scope-20261205, migration 0067)
+- **Root cause (proven on PRODUCTION_TEST, read-only):** Máy 1 (fc0c33a9…) and Máy 2 (0f2d2ad3…) both carry the DEVICE_ID label `ESP32-KIOSK-001`. Firmware builds `client_event_id = <DEVICE_ID>-<counter>`.
+  - kiosk_client_events was UNIQUE(client_event_id) globally, and `process_event` looked rows up by client_event_id alone.
+  - Máy 2's own sequence went 5 → (6 missing) → 7. Its START `…-0000000006` hit Máy 1's accepted row (session 369) and was refused `IDEMPOTENCY_PAYLOAD_CONFLICT`. Evidence: kiosk_events 2662 OFFLINE_SYNC_REJECTED at 14:52:46. The LCD showed "BI TU CHOI - PO CHUA/DA XONG".
+  - Session 372, started on Máy 1 and finished on Máy 2 via `SERVER:372`, is a legitimate cross-device finish of the same worker's session, NOT a collision.
+- **Fix (backend only, no firmware change):**
+  - migration `0067_kiosk_client_event_scope`: UNIQUE(kiosk_id, client_event_id) replaces the global UNIQUE. No row is changed. Downgrade refuses while an id is shared by two kiosks;
+  - `OfflineSyncRepository._existing/_record` are scoped by kiosk_id;
+  - the START/FINISH business key stays the raw id (exactly-once for every pre-fix row and in-flight retry). It falls back to `kiosk:<uuid>:<event_id>` only when the raw key's replay belongs to another kiosk (START: session.device_uuid ≠ me; FINISH: session.id ≠ target) or the raw key holds a different action (also re-checked after a locked ConflictError);
+  - sync-path telemetry `kiosk_events.event_uuid` uses the same rule, with a post-insert ownership check against races;
+  - the integrity audit DUPLICATE_OFFLINE_EVENT check is grouped per kiosk.
+- **Not covered (follow-ups):**
+  - `/api/kiosk/events` (direct telemetry) stores `device_uuid` = the body label, so both boards' telemetry still shares `ESP32-KIOSK-001`. That is labelling, not loss;
+  - the device_id label collision itself (ESP #72 / mesflow #87) still needs per-device DEVICE_ID provisioning.
+- **Tests:**
+  - `tests/integration/test_kiosk_offline_sync_identity_scope.py` (8 tests; 6 fail on main e043289 with the production error);
+  - `tests/integration/test_kiosk_client_event_scope_migration_pg.py` (2);
+  - `tests/test_offline_sync_identity_scope_unit.py` (5).
+- **Not deployed.** No production data repair. The rejected Máy 2 START (14:52:43, op 3582) is NOT replayed: the device dropped it after the reject, so recovering it is an operator decision.
+
 ## Latest handoff — "Cần duyệt lại" (kiosk reapproval surfacing), 2026-12-05, branch feat/kiosk-reapproval-surface-20261205, release 71.0.0.403
 - Why: when an ACTIVE kiosk lost its token, every `/api/kiosk/connect` returned an anonymous 403 that nobody saw. ESP #81 now shows CẦN DUYỆT LẠI on the device; this change tells the admin.
 - **Contract:**

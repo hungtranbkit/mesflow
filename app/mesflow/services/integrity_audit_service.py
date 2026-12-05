@@ -153,15 +153,18 @@ def _duplicate_quantity_movement() -> list[dict[str, Any]]:
 
 
 def _duplicate_offline_event() -> list[dict[str, Any]]:
-    # Defense check for kiosk_client_events.client_event_id's UNIQUE
-    # constraint (migration 0023) -- offline replay dedup depends entirely
-    # on that constraint; this is the same "verify the assumption, don't
-    # just trust it" pattern as _multiple_open_per_employee().
+    # Defense check for kiosk_client_events' UNIQUE(kiosk_id, client_event_id)
+    # constraint (migration 0067; global UNIQUE(client_event_id) before it) --
+    # offline replay dedup depends entirely on that constraint; this is the
+    # same "verify the assumption, don't just trust it" pattern as
+    # _multiple_open_per_employee(). The same id from two DIFFERENT kiosks is
+    # legitimate (device-chosen ids are only unique per device), so it is
+    # grouped per kiosk identity.
     return fetch_all("""
-        SELECT client_event_id,COUNT(*) occurrence_count,array_agg(id ORDER BY id) event_ids
+        SELECT kiosk_id,client_event_id,COUNT(*) occurrence_count,array_agg(id ORDER BY id) event_ids
         FROM kiosk_client_events
-        GROUP BY client_event_id HAVING COUNT(*)>1
-        ORDER BY client_event_id""")
+        GROUP BY kiosk_id,client_event_id HAVING COUNT(*)>1
+        ORDER BY kiosk_id,client_event_id""")
 
 
 def _closed_session_operation_still_completed_conflict() -> list[dict[str, Any]]:

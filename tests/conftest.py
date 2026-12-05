@@ -12,6 +12,7 @@ BEHAVIOR_FILES={
     'test_session_exception_workflow.py',
     'test_shift_dashboard.py',
     'test_super_admin_system_console.py',
+    'test_kiosk_offline_sync_identity_scope.py',
 }
 
 
