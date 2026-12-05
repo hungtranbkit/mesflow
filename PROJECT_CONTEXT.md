@@ -16,7 +16,8 @@
   - `/status` accepts only that `reason` (any other value is 400) and the `KIOSK_STATUS_CHANGE` audit records `reason`, `refused_bind_at` and `refused_bind_count`;
   - a status change clears the hint; the approval itself is still the existing 6-char code approve flow.
 - Downgrade 0066 drops the two hint columns (disposable). Old .402 image: downgrade to 0065 first.
-- Tests: `tests/integration/test_kiosk_reapproval_hint_pg.py`, `tests/e2e/kiosk-management-reapproval.spec.js`.
+- Owner-approved in the same PR: the "Nạp tự động qua USB" button, its click wiring and the page-only `usbProvisionKiosk` (Web Serial) were removed from the normal /kiosk-management UI. The USB backend APIs (`/usb-enrollment/challenge|complete`) and the separate provisioning tools are unchanged; network enrollment approval (Duyệt đăng ký) is unchanged.
+- Tests: `tests/integration/test_kiosk_reapproval_hint_pg.py`, `tests/e2e/kiosk-management-reapproval.spec.js` (also asserts no USB button, and that Chờ duyệt / Duyệt đăng ký / Cần duyệt lại stay reachable).
 
 ## Latest handoff — Server-owned kiosk offline working set (2026-12-05, branch feat/kiosk-working-set-20261205, PR #89)
 - Why: the -44 incident analysis (ESP #74) showed the legacy snapshot sends every eligible op (1185 of 1246 on the test VPS, about 336 KB) in `po.code,o.code` order, and ESP keeps the first 320. 865 ops were never offline-cacheable.
