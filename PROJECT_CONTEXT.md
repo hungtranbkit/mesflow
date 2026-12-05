@@ -22,10 +22,9 @@
   - preserve the existing authorization and audit controls;
   - no scope expansion; no deploy or OTA without separate approval per checklist stage.
 - **Deployment checklist:** `docs/FIRMWARE_OTA_ADMIN.md` covers stages 0-3 and the rollback table.
-- **Next:**
-  - wait for CI (PostgreSQL Docker Tests) on the PR head;
-  - owner review, then a release version bump;
-  - Stage 0 inert deploy only after approval.
+- **CI:** reviewed head d754142 passed (runs 47539854340 PR / 47539849173 push: test + standby-node success).
+- **Release:** 71.0.0.405 (release commit = version bump only, on top of the reviewed head); owner approved merge + Stage 0 inert deploy to the VPS PRODUCTION_TEST (mesflow.net) on 2026-12-06. Switch stays 0; no Agent URL/token; no OTA job.
+- **Receipt:** ~/workspace/task-artifacts/mesflow-deploy-405-20261206/RECEIPT.md (deploy outcome recorded there).
 
 ## Latest handoff — Offline-sync idempotency scoped to the kiosk identity (2026-12-05, branch fix/kiosk-idempotency-identity-scope-20261205, PR #92, release 71.0.0.404, migration 0067)
 - **Root cause (proven on PRODUCTION_TEST, read-only):** Máy 1 (fc0c33a9…) and Máy 2 (0f2d2ad3…) both carry the DEVICE_ID label `ESP32-KIOSK-001`. Firmware builds `client_event_id = <DEVICE_ID>-<counter>`.
