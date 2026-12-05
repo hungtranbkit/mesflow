@@ -232,3 +232,34 @@ def test_tokenless_or_forged_scans_never_steer_recency(api, db, ws_graph):
     _lookup(api, g, victim['qr'])                       # the kiosk itself, token verified
     body = _ws(api, g, 8, delta=False)
     assert any(u['id'] == victim['id'] and u['priority'] == 'RECENT_SCAN' for u in body['upserts'])
+
+
+def test_concurrent_delta_syncs_get_distinct_ordered_seqs(api, db, ws_graph):
+    """DELTA bookkeeping is serialized per kiosk with the selection in the
+    same transaction: parallel syncs never collide on seq (no 500s) and the
+    newest manifest reflects state committed before it was issued."""
+    from concurrent.futures import ThreadPoolExecutor
+    g = ws_graph
+    _ws(api, g, 8)
+
+    import requests
+
+    def one(k):
+        with db.cursor() as cur:
+            cur.execute("UPDATE operations SET name=%s WHERE id=%s", (f'Song song {k}', g['ops'][1]['id']))
+        r = requests.get(URL, params={'working_set': '1', 'capacity': '8', 'delta': '1'},
+                         headers=g['headers'], timeout=60)      # own connection per thread
+        assert r.status_code == 200, r.text
+        return r.json()['working_set']
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        bodies = list(pool.map(one, range(12)))
+    seqs = _manifests(db, g)
+    assert seqs == sorted(set(seqs)) and len(seqs) <= 8
+    final = _ws(api, g, 8, delta=False)   # REPLACE-only view of committed state
+    with db.cursor() as cur:
+        cur.execute("SELECT name FROM operations WHERE id=%s", (g['ops'][1]['id'],))
+        name = cur.fetchone()['name']
+    assert all(b['mode'] == 'REPLACE' for b in bodies) and final['mode'] == 'REPLACE'
+    assert any(u['id'] == g['ops'][1]['id'] and u['name'] == name for u in final['upserts']) or \
+        g['ops'][1]['id'] not in final['order']

@@ -194,10 +194,52 @@ class OfflineSyncRepository:
         # verified kiosk token (payload.kiosk_uuid, set by /api/lookup), never
         # from a raw header; its share is capped in select_working_set().
         devices = (kiosk_id,) if kiosk_id else ()
-        # 1) Selection reads (read-only, NO lock). The
-        #    per-kiosk advisory lock below only guards manifest bookkeeping.
+        def bookkeep(cur, eligible, selected, eligible_ids, selected_ids):
+            """DELTA bookkeeping; runs in the SAME locked transaction as the
+            selection, so a later seq never carries an older selection."""
+            base = None
+            seq = None
+            state: dict[int, dict[str, Any]] = {}
+            cur.execute("""SELECT seq,revision,capacity,entries FROM kiosk_working_set_manifests
+                WHERE kiosk_id=%s ORDER BY seq DESC LIMIT 1""", (kiosk_id,))
+            latest = cur.fetchone()
+            if since is not None:
+                cur.execute("""SELECT seq,revision,capacity,entries FROM kiosk_working_set_manifests
+                    WHERE kiosk_id=%s AND seq=%s AND revision=%s""", (kiosk_id, since[0], since[1]))
+                found = cur.fetchone()
+                if found:
+                    base = ws.Manifest(int(found['seq']), found['revision'], int(found['capacity']),
+                                       tuple((int(i), str(h)) for i, h in found['entries']))
+            if base is not None:
+                gone = [i for i, _ in base.entries if i not in selected_ids]
+                if gone:
+                    cur.execute(f"""SELECT o.id,o.status,po.status po_status,{STARTABLE_ONLY_O} startable
+                        FROM operations o LEFT JOIN production_orders po ON po.id=o.production_order_id
+                        WHERE o.id = ANY(%s)""", (gone,))
+                    state = {int(r['id']): r for r in cur.fetchall()}
+            entries, revision, instructions = ws.plan(selected, capacity, base=base,
+                                                      eligible_ids=eligible_ids, state=state)
+            if latest and latest['revision'] == revision and int(latest['capacity']) == capacity:
+                seq = int(latest['seq'])
+            else:
+                seq = (int(latest['seq']) if latest else 0) + 1
+                cur.execute("""INSERT INTO kiosk_working_set_manifests
+                    (kiosk_id,seq,revision,capacity,eligible_total,entries)
+                    VALUES(%s,%s,%s,%s,%s,%s)""",
+                    (kiosk_id, seq, revision, capacity, len(eligible), Jsonb([list(e) for e in entries])))
+                # Bounded bookkeeping (not business history): keep the
+                # newest MANIFEST_RETENTION bases; older ones => REPLACE.
+                cur.execute("""DELETE FROM kiosk_working_set_manifests
+                    WHERE kiosk_id=%s AND seq <= %s""", (kiosk_id, seq - ws.MANIFEST_RETENTION))
+            return seq, entries, revision, instructions
+
+        # 1) Selection. REPLACE-only kiosks (all current firmware) write
+        #    nothing and take no lock. DELTA-capable kiosks select AND publish
+        #    inside one transaction under a per-kiosk advisory lock.
         with transaction() as conn:
             with conn.cursor() as cur:
+                if delta:
+                    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('kiosk_working_set:' || %s, 0))", (kiosk_id,))
                 cur.execute(f"""SELECT o.id,o.code,o.name,o.qr,po.code po,p.code part,
                            %s::text station_code,o.status,po.status po_status,po.id po_id
                     FROM operations o
@@ -244,53 +286,16 @@ class OfflineSyncRepository:
                 index = ws.AliasIndex.build(cur.fetchall())
                 for row in selected:
                     row['alias_flags'] = index.flags(row)
+                if delta:
+                    seq, entries, revision, instructions = bookkeep(
+                        cur, eligible, selected, {int(r['id']) for r in eligible}, {int(r['id']) for r in selected})
         eligible_ids = {int(r['id']) for r in eligible}
         selected_ids = {int(r['id']) for r in selected}
         active_eligible = {i for i in active_at if i in eligible_ids}
-
-        # 2) Manifest bookkeeping: only for DELTA-capable kiosks, serialized
-        #    per kiosk; REPLACE-only kiosks never take the lock or write.
-        base = None
-        seq = None
-        state: dict[int, dict[str, Any]] = {}
         if not delta:
+            seq = None
             entries, revision, instructions = ws.plan(selected, capacity, base=None,
-                                                      eligible_ids=eligible_ids, state=state)
-        else:
-            with transaction() as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('kiosk_working_set:' || %s, 0))", (kiosk_id,))
-                    cur.execute("""SELECT seq,revision,capacity,entries FROM kiosk_working_set_manifests
-                        WHERE kiosk_id=%s ORDER BY seq DESC LIMIT 1""", (kiosk_id,))
-                    latest = cur.fetchone()
-                    if since is not None:
-                        cur.execute("""SELECT seq,revision,capacity,entries FROM kiosk_working_set_manifests
-                            WHERE kiosk_id=%s AND seq=%s AND revision=%s""", (kiosk_id, since[0], since[1]))
-                        found = cur.fetchone()
-                        if found:
-                            base = ws.Manifest(int(found['seq']), found['revision'], int(found['capacity']),
-                                               tuple((int(i), str(h)) for i, h in found['entries']))
-                    if base is not None:
-                        gone = [i for i, _ in base.entries if i not in selected_ids]
-                        if gone:
-                            cur.execute(f"""SELECT o.id,o.status,po.status po_status,{STARTABLE_ONLY_O} startable
-                                FROM operations o LEFT JOIN production_orders po ON po.id=o.production_order_id
-                                WHERE o.id = ANY(%s)""", (gone,))
-                            state = {int(r['id']): r for r in cur.fetchall()}
-                    entries, revision, instructions = ws.plan(selected, capacity, base=base,
-                                                              eligible_ids=eligible_ids, state=state)
-                    if latest and latest['revision'] == revision and int(latest['capacity']) == capacity:
-                        seq = int(latest['seq'])
-                    else:
-                        seq = (int(latest['seq']) if latest else 0) + 1
-                        cur.execute("""INSERT INTO kiosk_working_set_manifests
-                            (kiosk_id,seq,revision,capacity,eligible_total,entries)
-                            VALUES(%s,%s,%s,%s,%s,%s)""",
-                            (kiosk_id, seq, revision, capacity, len(eligible), Jsonb([list(e) for e in entries])))
-                        # Bounded bookkeeping (not business history): keep the
-                        # newest MANIFEST_RETENTION bases; older ones => REPLACE.
-                        cur.execute("""DELETE FROM kiosk_working_set_manifests
-                            WHERE kiosk_id=%s AND seq <= %s""", (kiosk_id, seq - ws.MANIFEST_RETENTION))
+                                                      eligible_ids=eligible_ids, state={})
         ws.number_instructions(instructions)
         tiers: dict[str, int] = {}
         for row in selected:
