@@ -372,8 +372,11 @@ class KioskRepository:
 
     # "Cần duyệt lại" hint (migration 0066). The refusal is UNAUTHENTICATED,
     # so it is only a hint: bounded to known ACTIVE identities, written at
-    # most once a minute, counted per 24 h window, never shown while a newer
-    # verified heartbeat exists, and it never changes status/token/approval.
+    # most once a minute, counted per 24 h window, and it never changes
+    # status/token/approval. The overview shows it only when the refusal is
+    # newer than the last verified heartbeat AND that heartbeat is >2 min old:
+    # a kiosk still proving its token every minute can never be flagged by a
+    # forged refusal (deliberate; a genuine case waits at most ~2 min).
     REFUSED_BIND_HINT_HOURS=24
     REFUSED_BIND_RATE_SECONDS=60
 
