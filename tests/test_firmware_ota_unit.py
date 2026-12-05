@@ -95,7 +95,7 @@ def test_binary_without_identity_marker_or_esp_magic_is_refused():
 # -- Agent client (fake transport) ------------------------------------------------------
 @pytest.fixture
 def agent_env(monkeypatch):
-    monkeypatch.setenv("MESFLOW_DEPLOY_AGENT_OTA_URL", "http://deploy-agent.test:8090/")
+    monkeypatch.setenv("MESFLOW_DEPLOY_AGENT_OTA_URL", "http://deploy-agent:8090/")
     monkeypatch.setenv("MESFLOW_DEPLOY_AGENT_TOKEN", TOKEN)
 
 
@@ -116,7 +116,7 @@ def test_client_sends_bearer_token_server_side_and_strips_unsafe_fields(agent_en
     rec = Recorder([(200, {"ok": True, "items": [{"id": "f1", "version": "5.6.19", "path": "/srv/agent/fw/f1.bin", "sha256": "ab"}]})])
     items = DeployAgentOtaClient(rec).list_firmware()
     req = rec.requests[0]
-    assert req.full_url == "http://deploy-agent.test:8090/api/esp-ota/firmware"
+    assert req.full_url == "http://deploy-agent:8090/api/esp-ota/firmware"
     assert req.get_header("Authorization") == "Bearer " + TOKEN
     assert items == [{"id": "f1", "version": "5.6.19", "sha256": "ab"}]  # no filesystem path
 
@@ -222,6 +222,12 @@ def test_only_well_formed_agent_error_codes_are_passed_on(agent_env, reported, e
     ("http://user:pw@deploy-agent:8090", False),
     ("http://deploy-agent:8090/?x=1", False),
     ("deploy-agent:8090", False),
+    ("http://127.0.0.1:8090", True),
+    ("http://10.0.0.5:8090", True),
+    ("http://[::1]:8090", True),
+    ("http://100.81.85.120:8090", True),
+    ("http://agent.example.test", False),
+    ("http://8.8.8.8:8090", False),
 ])
 def test_agent_url_must_be_plain_http_or_https(monkeypatch, url, usable):
     monkeypatch.setenv("MESFLOW_DEPLOY_AGENT_OTA_URL", url)
@@ -233,6 +239,15 @@ def test_agent_url_must_be_plain_http_or_https(monkeypatch, url, usable):
         with pytest.raises(DeployAgentError) as err:
             DeployAgentOtaClient(rec).list_jobs()
         assert err.value.code == "DEPLOY_AGENT_NOT_CONFIGURED" and rec.requests == []
+
+
+def test_an_echoed_token_is_redacted_from_every_agent_field(agent_env):
+    job = {"id": "j1", "status": "FAILED", "devices": [{"kiosk_id": "B81F", "status": "FAILED", "error": "auth " + TOKEN}]}
+    rec = Recorder([(200, {"ok": True, "items": [job]}), (200, {"ok": True, "job": job})])
+    client = DeployAgentOtaClient(rec)
+    jobs, one = client.list_jobs(), client.get_job("j1")
+    assert TOKEN not in json.dumps(jobs) + json.dumps(one)
+    assert jobs[0]["devices"][0]["error"] == "auth [redacted]"
 
 # -- approval routes (mock Agent, mock DB; existing permission_required) --------------------
 class FakeAgent:
@@ -292,7 +307,7 @@ def world(monkeypatch):
     monkeypatch.setattr(firmware_ota, "client", lambda: state["agent"])
     monkeypatch.setattr(firmware_ota, "_audit", lambda action, eid, cid, details: state["audit"].append({"action": action, "cid": cid, **details}))
     monkeypatch.setattr(firmware_ota.instance_identity, "current", lambda: {"instance_id": "i1", "state": state["instance"]})
-    monkeypatch.setenv("MESFLOW_DEPLOY_AGENT_OTA_URL", "http://deploy-agent.test:8090")
+    monkeypatch.setenv("MESFLOW_DEPLOY_AGENT_OTA_URL", "http://deploy-agent:8090")
     monkeypatch.setenv("MESFLOW_DEPLOY_AGENT_TOKEN", TOKEN)
     monkeypatch.delenv("MESFLOW_FIRMWARE_OTA_DEPLOY_ENABLED", raising=False)
     monkeypatch.delenv("MESFLOW_FIRMWARE_OTA_MAX_TARGETS", raising=False)

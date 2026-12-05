@@ -36,7 +36,8 @@ A minimal admin approval step in front of the Deploy Agent's existing ESP OTA wo
 - **Same-origin:** mutations go through the existing `execution._require_same_origin_json`.
 - **Agent call:** MESFlow → Agent is server-to-server, `Authorization: Bearer $MESFLOW_DEPLOY_AGENT_TOKEN`
   (the same token variable the Agent already accepts). The browser never sees the Agent URL or token.
-  Agent responses are filtered to allowlisted fields.
+  Agent responses are filtered to allowlisted fields; redirects are never followed (`DEPLOY_AGENT_REDIRECT_REFUSED`),
+  only well-formed Agent error codes are passed on, and the token is redacted if a response ever echoes it.
 
 ## Approval gates (server-side)
 
@@ -68,7 +69,7 @@ through with these defaults.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MESFLOW_DEPLOY_AGENT_OTA_URL` | empty (falls back to `MESFLOW_DEPLOY_AGENT_URL`) | Agent URL reachable from the app container |
+| `MESFLOW_DEPLOY_AGENT_OTA_URL` | empty (falls back to `MESFLOW_DEPLOY_AGENT_URL`) | Agent URL reachable from the app container. `https://…`, or `http://` only to a Docker service name, loopback, private or tailnet (100.64/10) address; no credentials/query. Anything else counts as not configured |
 | `MESFLOW_DEPLOY_AGENT_TOKEN` | empty | secret; same value as on the Agent; never print it |
 | `MESFLOW_FIRMWARE_OTA_DEPLOY_ENABLED` | `0` | kill switch for approvals |
 | `MESFLOW_FIRMWARE_OTA_MAX_TARGETS` | `1` | devices per job (1–50) |

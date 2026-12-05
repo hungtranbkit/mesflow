@@ -23,6 +23,7 @@ re-importing Settings):
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import os
@@ -80,7 +81,24 @@ def _safe_base_url(value: str) -> str:
         return ""
     if parts.scheme not in {"http", "https"} or not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment:
         return ""
+    if parts.scheme == "http" and not _private_host(parts.hostname):
+        return ""  # the Bearer token never crosses a public network unencrypted
     return value
+
+
+def _private_host(host: str) -> bool:
+    """http is allowed only inside the host/Docker network or the tailnet:
+    loopback, private, link-local and 100.64/10 addresses, and single-label
+    names (Docker service names). Anything else needs https."""
+    host = host.strip("[]").lower()
+    if host == "localhost" or ("." not in host and ":" not in host):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    # 100.64.0.0/10 is the tailnet range: WireGuard already encrypts it.
+    return ip.is_loopback or ip.is_private or ip.is_link_local or ip in ipaddress.ip_network("100.64.0.0/10")
 
 
 def config() -> dict:
@@ -142,6 +160,11 @@ class DeployAgentOtaClient:
             raise DeployAgentError("DEPLOY_AGENT_AUTH_FAILED", 502)
         if 300 <= status < 400:
             raise DeployAgentError("DEPLOY_AGENT_REDIRECT_REFUSED", 502)
+        if raw and token.encode() in raw:
+            # The Agent should never echo its credential; if anything in a
+            # response (job/device error text included) does, it is redacted
+            # before it can reach the browser or audit_logs.
+            raw = raw.replace(token.encode(), b"[redacted]")
         try:
             payload = json.loads((raw or b"{}").decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
