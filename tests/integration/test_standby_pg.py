@@ -301,9 +301,14 @@ def test_f5_activation_without_second_path_is_flagged_and_needs_a_note(node, db,
     assert r.status_code == 200 and r.json()['results'][0]['state'] == 'APPLIED', r.text
 
 
+@pytest.mark.usefixtures('all_day_test_shift')
 def test_lost_ack_web_start_is_flagged_rejected_on_apply_then_discarded(node, db, api, people):
     """F2: a web START committed just before the outage (ACK lost) + the same work
-    re-entered in emergency must be REVIEWABLE (not stuck RETRY) and never double."""
+    re-entered in emergency must be REVIEWABLE (not stuck RETRY) and never double.
+
+    The web START goes through the real kiosk shift gate, so the test brings its own
+    all-day shift: without it the test failed with SHF-409 OUTSIDE_SHIFT whenever CI ran
+    outside the seeded DAY/NIGHT windows (runs 47548721743, 47583290612)."""
     web = api.post(f'{BASE_URL}/api/kiosk-web/start', json={
         'request_id': f'PG-LOSTACK-{uuid.uuid4()}', 'employee_id': node['employee_id'],
         'operation_id': node['operation_id'], 'device_uuid': 'PG-WEB-LOSTACK'}, timeout=15)
