@@ -335,10 +335,17 @@ class StandbyRepository:
                 out.append('EMPLOYEE_INACTIVE_NOW')
             received = _ts(item['received_at'])
             own = 'STANDBY:' + node_id
-            rows = qa("""SELECT id, operation_id, started_at, ended_at FROM work_sessions
-                          WHERE employee_id=%s AND COALESCE(device_uuid,'')<>%s AND COALESCE(start_request_id,'')<>%s
-                            AND started_at <= %s AND (ended_at IS NULL OR ended_at > %s)""",
-                      (emp_id, own, 'EMG-' + item['event_id'], received, received)) if emp_id else []
+            # This node's OWN sessions are skipped only when they come from the SAME activation (the node already
+            # serialises those). A session it carried over at an EARLIER emergency's freeze is a real Main session
+            # now: hiding it let an overlapping START preview clean and end REJECTED_ON_APPLY (laptop, 2026-12-06).
+            act_id = int((item.get('activation') or {}).get('id') or 0)
+            rows = qa("""SELECT w.id, w.operation_id, w.started_at, w.ended_at FROM work_sessions w
+                          WHERE w.employee_id=%s AND COALESCE(w.start_request_id,'')<>%s
+                            AND w.started_at <= %s AND (w.ended_at IS NULL OR w.ended_at > %s)
+                            AND NOT (COALESCE(w.device_uuid,'')=%s AND EXISTS (
+                                SELECT 1 FROM standby_import_events x WHERE x.node_id=%s AND x.activation_id=%s
+                                   AND 'EMG-'||x.event_id::text = w.start_request_id))""",
+                      (emp_id, 'EMG-' + item['event_id'], received, received, own, node_id, act_id)) if emp_id else []
             for r in rows:
                 out.append('POSSIBLE_DUPLICATE_START' if r['operation_id'] == op_id else 'CONFLICT_OVERLAP')
             if 'UNKNOWN_PRIOR_OUTCOME' in (item.get('reasons') or []) and emp_id:
