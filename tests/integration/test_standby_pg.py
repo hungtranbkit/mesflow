@@ -328,6 +328,35 @@ def test_lost_ack_web_start_is_flagged_rejected_on_apply_then_discarded(node, db
     assert [x['state'] for x in ledger] == ['DISCARDED']
 
 
+def test_open_session_from_an_earlier_emergency_of_the_same_node_is_flagged_on_preview(node, db, people):
+    """Real kiosk laptop, 2026-12-06: a START carried over at an earlier freeze is applied and stays OPEN on Main
+    with device_uuid 'STANDBY:<node>'. In the NEXT emergency the same worker STARTs again on the same node. The
+    preview must show that overlap (the reviewer decides), instead of reporting the event clean and letting the
+    apply end in REJECTED_ON_APPLY that then blocks the handback with a 409."""
+    mgr = people['manager']
+    t0 = datetime.now(timezone.utc)
+    act1 = {'id': 1, 'activated_by': ACTIVATOR, 'role': 'admin', 'activated_at': (t0 - timedelta(hours=3)).isoformat(),
+            'ownership': 'VERIFIED', 'mode': 'CONFIRMED', 'snapshot_version': 1,
+            'main_probe': {'reachable': False, 'second_path': {'path': 'PHONE_4G', 'note': '4G also down'}}}
+    carried = item(node, received=t0 - timedelta(hours=2), activation=act1)
+    send(node, carried)
+    r = decide(mgr, node, 'apply', carried)
+    assert r.status_code == 200 and r.json()['results'][0]['state'] == 'APPLIED', r.text
+    open_ = [x for x in sessions(db, node['employee_id']) if x['status'] == 'OPEN']
+    assert len(open_) == 1, open_                                    # carried over: still open on Main
+    act2 = {**act1, 'id': 2, 'activated_at': (t0 - timedelta(minutes=30)).isoformat()}
+    again = item(node, received=t0 - timedelta(minutes=5), activation=act2)
+    send(node, again)
+    pv = preview(mgr, node, 'apply', again)
+    ev = next(e for e in pv['events'] if e['event_id'] == again['event_id'])
+    assert 'POSSIBLE_DUPLICATE_START' in (ev.get('live') or []), ev     # was [] (own-node sessions were invisible)
+    # Within ONE activation the node's own sessions stay invisible to this check (unchanged behaviour).
+    same = item(node, received=t0 - timedelta(minutes=4), activation=act1)
+    send(node, same)
+    ev1 = next(e for e in preview(mgr, node, 'apply', same)['events'] if e['event_id'] == same['event_id'])
+    assert 'POSSIBLE_DUPLICATE_START' not in (ev1.get('live') or []) and 'CONFLICT_OVERLAP' not in (ev1.get('live') or []), ev1
+
+
 def test_qc_revalidated_at_apply_manifest_changes_and_retry_after_release(node, db, people):
     with db.cursor() as cur:                                  # an older, finished session whose QC is still open
         cur.execute("""INSERT INTO work_sessions(employee_id,operation_id,station_id,device_uuid,start_request_id,started_at,
