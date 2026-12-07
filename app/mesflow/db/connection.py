@@ -22,12 +22,18 @@ _SLOT_ATTR = '_mesflow_db_request_connections'
 
 def _connect():
     conn = psycopg.connect(settings.database_url, row_factory=dict_row, autocommit=False)
-    # Store/return all database timestamps in UTC; UI converts to Asia/Ho_Chi_Minh.
-    conn.execute("SET TIME ZONE 'UTC'")
-    # Commit it on its own: a SET inside the first block would be undone by that
-    # block's ROLLBACK, and a reused connection would then serve the next block
-    # in the server default zone (test_rollback_leaves_a_clean_connection...).
-    conn.commit()
+    try:
+        # Store/return all database timestamps in UTC; UI converts to Asia/Ho_Chi_Minh.
+        conn.execute("SET TIME ZONE 'UTC'")
+        # Commit it on its own: a SET inside the first block would be undone by that
+        # block's ROLLBACK, and a reused connection would then serve the next block
+        # in the server default zone (test_rollback_leaves_a_clean_connection...).
+        conn.commit()
+    except BaseException:
+        # The caller never gets this connection, so close it here; a failing
+        # close() must not replace the original error.
+        _close_quietly(conn)
+        raise
     return conn
 
 
