@@ -64,3 +64,16 @@ def test_landing_does_not_publish_unverified_contact_channels():
                 assert href.startswith(('#', '/')), f'Contact link needs ownership evidence: {href}'
 
     Links().feed(WELCOME)
+
+
+def test_landing_kiosk_showcase_is_local_and_illustrative():
+    asset = ROOT / "app/mesflow/web/static/landing/mesflow-kiosk-marketing.png"
+    assert asset.is_file()
+    assert asset.read_bytes().startswith(b"\\x89PNG\\r\\n\\x1a\\n")
+    assert 'id="thiet-bi"' in WELCOME
+    assert 'href="#thiet-bi"' in WELCOME
+    assert 'src="/static/landing/mesflow-kiosk-marketing.png"' in WELCOME
+    assert 'loading="lazy"' in WELCOME
+    assert "Ảnh minh họa sản phẩm" in WELCOME
+    assert 'href="/login?noauto=1"' in WELCOME
+    assert 'id="support-launch"' in WELCOME
