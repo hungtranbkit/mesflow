@@ -123,17 +123,24 @@ test('iPhone: mất cookie phiên thì phản hồi đá về đăng nhập là 
   const ctx = await phone();
   const page = await ctx.newPage();
   await loginOnPhone(page);
+  const state = await ctx.storageState();
+  // Đóng context đăng nhập TRƯỚC: trang /app vừa dựng còn có thể có request nền
+  // đang bay, và mỗi phản hồi đã xác thực đều Set-Cookie session mới (sliding
+  // idle). Nếu chỉ clearCookies() trên cùng context, một phản hồi về muộn sẽ
+  // đặt lại cookie và GET /app nhận 200 (CI run 47758685085).
+  await ctx.close();
+  expect(state.cookies.some(c => c.name === 'session'), 'đăng nhập không đặt cookie session').toBe(true);
 
-  const kept = (await ctx.cookies()).filter(c => c.name !== 'session');
-  await ctx.clearCookies();
-  await ctx.addCookies(kept);
+  // Context mới: giữ mọi cookie khác, chỉ bỏ cookie phiên.
+  const lost = await phone({ ...state, cookies: state.cookies.filter(c => c.name !== 'session') });
+  expect(await sessionCookie(lost), 'cookie phiên vẫn còn trước khi kiểm').toBeUndefined();
 
-  const nav = await page.request.get('/app', { maxRedirects: 0 });
+  const nav = await lost.request.get('/app', { maxRedirects: 0 });
   expect(nav.status()).toBe(302);
   expect(nav.headers()['location'] || '').toContain('/login');
 
-  const api = await page.request.get('/api/auth/me');
+  const api = await lost.request.get('/api/auth/me');
   expect(api.status()).toBe(401);
   expect((await api.json()).error).toBe('AUTH_REQUIRED');
-  await ctx.close();
+  await lost.close();
 });
