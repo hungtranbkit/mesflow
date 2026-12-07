@@ -1,5 +1,23 @@
 # MESFlow project snapshot — 2026-12-04
 
+## Latest handoff — PR #98 request-scoped DB connection reuse: CI flake + _connect leak fix (2026-12-07, branch perf/db-request-scoped-connection-20261207, draft PR #98). NOT merged, NOT deployed
+- **Design (keep it):** option B. Inside one Flask request, `app/mesflow/db/connection.py:transaction()` reuses one idle connection. There is no pool and no cache. Each block keeps its own BEGIN/COMMIT/ROLLBACK. Nested blocks, other threads and code outside a request open their own connection. `release_request_connections` closes the connection at teardown. Auth, session_policy and RBAC are unchanged.
+- **P1 CI fail** (push run 47758685085, job 146427819196): `tests/e2e/mobile-persistent-login.spec.js:119` got GET /app → 200 instead of 302, on both attempts. The PR run 47758726378 passed. The CI artifact holds only JUnit, no trace.
+  - **Cause shown by a controlled repro:** the test cleared the session cookie on the same context the /app page still ran in. Every authenticated response re-sets the session cookie (sliding idle), so a late response puts it back.
+  - **Repro:** one real /api/auth/me response held across the clear gave 200 in 20/20 runs with the old steps and 302 in 20/20 with the new steps. Without injection, 20 local runs had no in-flight request at clear time. So it is not proven that this exact race happened on CI; it is the only writer path consistent with the symptom.
+  - **Fix (test only):** save storageState, close the login context, open a new context with every cookie except `session`, assert no session, then the unchanged 302 /login and 401 AUTH_REQUIRED assertions.
+- **P2-01:** `_connect()` now closes the connection and re-raises the original error if SET TIME ZONE or its COMMIT fails (BaseException too). A failing close cannot mask that error. Test: `tests/test_db_connect_cleanup_unit.py`, RED 5 fail → GREEN 6 pass.
+- **P2-02 audit (read only):** no caller uses session GUC/SET ROLE/search_path, temp tables, session advisory locks or LISTEN. No caller changes autocommit, isolation or row_factory. Only `pg_advisory_xact_lock` is used (7 sites, released at commit). No dangerous caller.
+  - Residual: psycopg auto-prepare can now hit its threshold of 5 across blocks. That only matters behind a transaction-mode PgBouncer. The production DSN was not inspected; the owner should confirm.
+- **Commits:** d496d92 (RED), ac98abc (fix), 46b8a3a (e2e test); the context commit follows.
+- **Verification** (isolated compose project `mfreg` + explicit subnet override 10.198.98.0/24, because the Docker default address pools are exhausted on Dell):
+  - PR's 12 integration tests: 12/12 pass;
+  - targeted db/auth: 95 passed;
+  - fixed mobile spec ×10: 40/40 pass;
+  - full regression at 46b8a3a: unit 727, static 1361, behavior 53, integration 836, standby-node 86, all passed; Playwright 629 passed, 4 skipped, 0 failed, 0 retries; rc=0.
+- **Artifacts:** `/home/dell/workspace/task-artifacts/mesflow-db-conn-reuse-20261207-pr98fix/` (SHA256SUMS). The earlier benchmark artifacts in `.../mesflow-db-conn-reuse-20261207/` are untouched.
+- **Next:** wait for CI on the pushed head, then owner review. Do not merge or deploy without owner approval.
+
 ## Latest handoff — Firmware & OTA approval UI, MINIMAL scope (2026-12-05, branch feat/firmware-ota-approval-minimal-20261205, from main abfec2b, draft PR #95 https://github.com/hungtranbkit/mesflow/pull/95; code+checklist at ef654ce). NOT deployed, no OTA performed
 - **Scope:** a user scope correction replaced the broader PR #94 (branch feat/firmware-ota-admin-20261205, kept intact, not merged) with a minimal admin approval step in front of the EXISTING Deploy Agent OTA workflow.
 - **Excluded on purpose:** no schema change, no new OTA engine, no RBAC model change, no compose.test/mock-agent infrastructure.
