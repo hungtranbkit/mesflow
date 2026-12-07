@@ -9,6 +9,7 @@ from flask.sessions import SecureCookieSessionInterface
 from mesflow import __version__
 from mesflow.core import session_policy
 from mesflow.core.config import settings
+from mesflow.db.connection import release_request_connections
 from mesflow.db.repositories.system_repository import SystemRepository
 from mesflow.db.repositories.user_repository import UserRepository
 from mesflow.db.repositories.rbac import RBACRepository
@@ -197,6 +198,9 @@ def create_app():
     app.register_blueprint(action_logging_bp)
     app.register_blueprint(kiosk_board_bp)
     app.before_request(begin_request)
+    # Close the request-scoped DB connection (mesflow.db.connection) after the
+    # response, including after_request action logging, error or not.
+    app.teardown_request(release_request_connections)
     # V66 domain event foundation: register the built-in handlers exactly
     # once per process. create_app() itself is only called once at process
     # startup (see mesflow.cli / the WSGI entrypoint), so this is safe --
