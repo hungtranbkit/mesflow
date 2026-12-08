@@ -3,49 +3,202 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MESFlow Demo Mode</title>
+<!-- Same-origin MESFlow stylesheet (also used by the public /login page): the
+     demo reuses the real shell / Tổng quan classes instead of copying them.
+     No app script is loaded; every value below is synthetic browser state. -->
+<link rel="stylesheet" href="/static/ui.css?v={{ version }}">
 <style>
-:root{--bg:#f4f7fb;--ink:#1c2b3a;--muted:#65768a;--nav:#102236;--accent:#0e9f83;--line:#dce5ee;--warn:#fff3cd}
-*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
-.demo-bar{position:sticky;top:0;z-index:20;background:var(--warn);border-bottom:1px solid #efd17a;padding:8px 16px;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap}.demo-bar b{color:#775b00}.demo-bar button,.demo-bar a{border:1px solid #d8b94f;background:white;padding:7px 10px;border-radius:8px;text-decoration:none;color:var(--ink);font-weight:650;cursor:pointer}
-.shell{display:grid;grid-template-columns:220px 1fr;min-height:calc(100vh - 49px)}aside{background:var(--nav);color:#dbe8f5;padding:18px}.brand{font-weight:800;font-size:20px;margin-bottom:22px}.brand span{color:#55d9b9}.navbtn{display:block;width:100%;text-align:left;border:0;background:transparent;color:#c6d5e5;padding:11px 12px;border-radius:8px;cursor:pointer;margin:4px 0}.navbtn.active,.navbtn:hover{background:#1b3652;color:white}.content{padding:24px;max-width:1200px}.page{display:none}.page.active{display:block}h1{margin:0 0 4px;font-size:28px}.sub{color:var(--muted);margin:0 0 22px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{background:white;border:1px solid var(--line);border-radius:12px;padding:16px}.kpi b{font-size:27px;display:block}.kpi small{color:var(--muted)}table{width:100%;border-collapse:collapse;background:white;border:1px solid var(--line);border-radius:12px;overflow:hidden}th,td{text-align:left;padding:11px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-size:12px}.running{color:#087d68;font-weight:700}.chip{display:inline-block;padding:4px 8px;border-radius:999px;background:#e8f8f4;color:#087d68;font-size:12px}.kiosk{max-width:560px;margin:auto;background:#0d2134;color:white;padding:24px;border-radius:18px;box-shadow:0 18px 45px #20364a22}.scan{background:white;color:var(--ink);border-radius:12px;padding:18px;margin:12px 0}.scan h3{margin:0 0 8px}.scan button{width:100%;padding:12px;border:0;border-radius:9px;background:var(--accent);color:white;font-weight:750;cursor:pointer}.timeline{display:flex;gap:6px;margin-top:12px}.dot{height:8px;flex:1;border-radius:5px;background:#c8d5e1}.dot.on{background:var(--accent)}.bar{height:10px;background:#e4ebf2;border-radius:8px;overflow:hidden}.bar>span{display:block;height:100%;background:var(--accent)}.exception{border-left:4px solid #e6a23c}.walk{position:fixed;right:18px;bottom:18px;width:min(360px,calc(100vw - 36px));background:white;border:1px solid var(--line);box-shadow:0 12px 42px #10223633;border-radius:12px;padding:16px;z-index:30}.walk h3{margin:0 0 8px}.walk p{color:var(--muted)}.walk .actions{display:flex;gap:8px}.walk button{padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:white;cursor:pointer}.walk button.primary{background:var(--accent);color:white;border-color:var(--accent)}
-@media(max-width:780px){.shell{grid-template-columns:1fr}aside{padding:10px;display:flex;gap:4px;overflow:auto}.brand{display:none}.navbtn{white-space:nowrap;width:auto}.content{padding:16px}.grid{grid-template-columns:1fr 1fr}.walk{bottom:10px}.demo-bar{position:relative}}
+.demo-bar{position:sticky;top:0;z-index:90;background:#fff3cd;border-bottom:1px solid #efd17a;padding:8px 16px;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;font-size:13px}
+.demo-bar b{color:#775b00;letter-spacing:.06em}.demo-bar button,.demo-bar a{border:1px solid #d8b94f;background:#fff;padding:6px 10px;border-radius:8px;text-decoration:none;color:#162033;font-weight:650;cursor:pointer}
+.demo-page{display:none}.demo-page.active{display:block}
+.demo-note{color:var(--muted);font-size:13px;margin:0 0 12px}
+.demo-live{display:grid;grid-template-columns:minmax(300px,360px) minmax(0,1fr);gap:20px;align-items:start}
+.demo-scroll{overflow:auto}
+.demo-sim{display:grid;gap:8px;margin-top:12px}.demo-sim .btn{width:100%;text-align:left}
+.demo-log{display:grid;gap:6px;margin:0;padding:0;list-style:none;font-size:12px}.demo-log li{padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:#fff}.demo-log time{color:var(--muted);margin-right:6px}
+/* ESP32-S3 kiosk: black enclosure, ILI9341 240x320 portrait LCD, 3x4 keypad.
+   Colours = firmware palette C_BG/C_PANEL/C_PANEL_2/C_HEADER/C_TEXT/C_MUTED/C_OK/C_INFO/C_ERR. */
+.esp{--bg:#05070b;--panel:#0b1220;--slate:#1e293b;--blue:#3b82f6;--info:#60a5fa;--muted:#94a3b8;--ok:#22c55e;--err:#f43f5e;
+  width:min(320px,100%);margin:0 auto;background:linear-gradient(160deg,#1b1d21,#0a0b0d 60%);border-radius:22px;padding:18px 18px 22px;box-shadow:0 18px 40px #0007,inset 0 1px 0 #ffffff14;outline:none}
+.esp:focus-visible{box-shadow:0 0 0 3px #60a5fa,0 18px 40px #0007}
+.esp-lcd{container-type:inline-size;aspect-ratio:240/320;background:var(--bg);border:6px solid #000;border-radius:4px;box-shadow:0 0 0 1px #2a2d33;color:#fff;position:relative;overflow:hidden;font-family:Inter,system-ui,sans-serif}
+.esp-head{position:absolute;inset:0 0 auto 0;height:11.25%;border-bottom:1px solid var(--slate);padding:0 4% ;display:flex;justify-content:space-between;align-items:center;font-size:5.4cqw;line-height:1.15}
+.esp-head small{display:block;color:var(--info)}.esp-head .esp-clock{color:var(--info);text-align:right}
+.esp-wifi{display:inline-flex;gap:1.2cqw;align-items:flex-end;height:6cqw;margin-left:2cqw}.esp-wifi i{width:1.6cqw;background:var(--ok)}.esp-wifi i:nth-child(1){height:35%}.esp-wifi i:nth-child(2){height:65%}.esp-wifi i:nth-child(3){height:100%}
+.esp-body{position:absolute;inset:11.25% 5% 15% 5%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:2.5cqw}
+.esp-sec{color:var(--info);font-size:6.5cqw;font-weight:700;letter-spacing:.04em}
+.esp-title{font-size:9.5cqw;font-weight:800;line-height:1.15}.esp-title.ok{color:var(--ok)}.esp-title.err{color:var(--err)}
+.esp-line{font-size:6.7cqw;line-height:1.25}.esp-muted{color:var(--muted)}
+.esp-qty{font-size:26cqw;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.esp-rows{width:100%;display:grid;gap:2cqw;font-size:7cqw}.esp-rows div{display:flex;justify-content:space-between;border-bottom:1px solid var(--slate);padding-bottom:1cqw}
+.esp-opt{width:100%;display:grid;gap:2cqw;font-size:6.5cqw;text-align:left}.esp-opt b{display:inline-block;min-width:9cqw;color:var(--info)}
+.esp-foot{position:absolute;inset:auto 0 0 0;height:15%;border-top:1px solid var(--slate);display:grid;grid-template-columns:1fr 1fr;align-items:center;font-size:5.6cqw;font-weight:700;text-align:center}
+.esp-keys{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:18px;padding:12px;background:#111317;border-radius:12px;box-shadow:inset 0 2px 6px #000a}
+.esp-keys button{aspect-ratio:1.35;border:0;border-radius:9px;font:800 20px/1 Inter,system-ui,sans-serif;color:#fff;cursor:pointer;background:linear-gradient(#2f6fe0,#1d4fb8);box-shadow:0 3px 0 #0f2f73,inset 0 1px 0 #ffffff33}
+.esp-keys button.red{background:linear-gradient(#e2394f,#b01f33);box-shadow:0 3px 0 #6d1220,inset 0 1px 0 #ffffff33}
+.esp-keys button:active{transform:translateY(2px);box-shadow:0 1px 0 #0008}
+.esp-label{margin-top:12px;text-align:center;color:#8c939d;font-size:11px;letter-spacing:.14em}
+.demo-walk{position:fixed;right:18px;bottom:18px;width:min(360px,calc(100vw - 36px));background:#fff;border:1px solid var(--line);box-shadow:0 12px 42px #10223633;border-radius:12px;padding:16px;z-index:95}
+.demo-walk h3{margin:0 0 8px}.demo-walk p{color:var(--muted)}.demo-walk .actions{display:flex;gap:8px}
+@media(max-width:900px){.demo-live{grid-template-columns:1fr}.demo-bar{position:relative}.demo-walk{bottom:10px}}
 </style>
 </head>
-<body>
-<div class="demo-bar"><b>DEMO MODE</b><span>Dữ liệu mẫu · không kết nối production · không có thao tác ghi</span><button id="reset">Đặt lại demo</button><a href="/welcome">Giới thiệu</a></div>
-<div class="shell"><aside><div class="brand">MES<span>Flow</span></div>
-<button class="navbtn active" data-page="overview">Tổng quan</button><button class="navbtn" data-page="kiosk">Kiosk flow</button><button class="navbtn" data-page="exceptions">Ngoại lệ</button><button class="navbtn" data-page="productivity">Năng suất</button>
-</aside><main class="content">
-<section class="page active" id="overview"><h1>Tổng quan sản xuất</h1><p class="sub">Ảnh chụp logic của một ca mẫu — tất cả dữ liệu dưới đây chỉ tồn tại trong trang demo.</p>
-<div class="grid"><div class="card kpi"><small>Nhân viên đang làm</small><b>7</b></div><div class="card kpi"><small>Operation đang chạy</small><b>5</b></div><div class="card kpi"><small>Sản lượng hôm nay</small><b>1,284</b></div><div class="card kpi"><small>Đúng định mức</small><b>86%</b></div></div>
-<h2>Hoạt động hiện tại</h2><table><thead><tr><th>PO / Operation</th><th>Nhân viên</th><th>Bắt đầu</th><th>Sản lượng</th><th>Trạng thái</th></tr></thead><tbody><tr><td><b>PO-24018 · OP20</b><br>Cắt & chuẩn bị</td><td>Nguyễn An</td><td>09:12</td><td>320</td><td class="running">Đang chạy</td></tr><tr><td><b>PO-24021 · OP10</b><br>Lắp ráp</td><td>Trần Minh</td><td>09:31</td><td>185</td><td class="running">Đang chạy</td></tr><tr><td><b>PO-24017 · OP40</b><br>Kiểm tra</td><td>Lê Bình</td><td>08:05</td><td>450</td><td><span class="chip">Hoàn tất</span></td></tr></tbody></table></section>
-<section class="page" id="kiosk"><h1>Kiosk flow</h1><p class="sub">Mô phỏng đúng thứ tự thao tác: thẻ nhân viên → Operation → bắt đầu → nhập sản lượng → hoàn tất.</p><div class="kiosk"><div class="scan"><h3 id="scan-title">1. Quét thẻ nhân viên</h3><p id="scan-copy">Nhân viên mẫu: Nguyễn An · NV-014</p><button id="scan-next">Mô phỏng quét</button><div class="timeline"><i class="dot on"></i><i class="dot"></i><i class="dot"></i><i class="dot"></i></div></div><p id="kiosk-note">Không có request nào được gửi tới MESFlow thật.</p></div></section>
-<section class="page" id="exceptions"><h1>Trung tâm ngoại lệ</h1><p class="sub">Ngoại lệ được hiển thị để quản lý xử lý; trang demo không cho phép ghi chỉnh sửa.</p><div class="card exception"><b>Thiếu scan kết thúc · PO-24018 / OP20</b><p>Session mở 2h18 · nhân viên Nguyễn An · cần xác minh trước khi điều chỉnh.</p><span class="chip">Cần xem xét</span></div><br><div class="card exception"><b>Sản lượng 0 · PO-24022 / OP30</b><p>Đã dừng session nhưng chưa ghi sản lượng.</p><span class="chip">Cần xem xét</span></div></section>
-<section class="page" id="productivity"><h1>Năng suất</h1><p class="sub">So sánh nhanh theo nhân viên và Operation.</p><div class="card"><b>Nguyễn An · 94%</b><div class="bar"><span style="width:94%"></span></div><p>OP20 · 505 pcs · 3h48</p></div><br><div class="card"><b>Trần Minh · 88%</b><div class="bar"><span style="width:88%"></span></div><p>OP10 · 412 pcs · 4h11</p></div><br><div class="card"><b>Lê Bình · 103%</b><div class="bar"><span style="width:100%"></span></div><p>OP40 · 450 pcs · 3h05</p></div></section>
-</main></div>
-<div class="walk" id="walk"><h3>Bắt đầu tại đây</h3><p id="walk-copy">1/4 — Xem “Tổng quan” để biết ai đang làm Operation nào và tiến độ trong ca.</p><div class="actions"><button id="walk-close">Đóng</button><button class="primary" id="walk-next">Bước tiếp →</button></div></div>
+<body class="admin-body">
+<div class="demo-bar" role="note"><b>DEMO MODE</b><span>Dữ liệu mẫu · không kết nối production · không có thao tác ghi</span><button id="reset" type="button">Đặt lại demo</button><a href="/welcome">Giới thiệu</a></div>
+<div class="app-layout">
+  <aside class="app-sidebar">
+    <div class="sidebar-brand"><div class="sidebar-logo">MF</div><div class="sidebar-brand-text"><b>MESFlow</b><small>DEMO</small></div></div>
+    <nav class="sidebar-nav">
+      <button class="sidebar-item nav-item active" type="button" data-page="overview"><span class="sidebar-item-label">Tổng quan</span></button>
+      <button class="sidebar-item nav-item" type="button" data-page="kiosk"><span class="sidebar-item-label">Kiosk flow</span></button>
+      <button class="sidebar-item nav-item" type="button" data-page="exceptions"><span class="sidebar-item-label">Ngoại lệ</span></button>
+      <button class="sidebar-item nav-item" type="button" data-page="productivity"><span class="sidebar-item-label">Năng suất</span></button>
+    </nav>
+  </aside>
+  <div class="app-workspace">
+    <header class="admin-header workspace-header">
+      <button class="mobile-menu-toggle" id="menuToggle" type="button" aria-label="Mở menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <div class="legacy-brand"><h1 id="pageTitle">Tổng quan sản xuất</h1><p id="pageSubtitle">Sản lượng, tiến độ theo Production Order · dữ liệu mẫu</p></div>
+    </header>
+    <main class="admin-page workspace-main">
+      <section class="demo-page active" id="overview"><p class="demo-note">Tất cả PO, nhân viên và sản lượng là dữ liệu giả lập, chỉ tồn tại trong trình duyệt. Thao tác ở “Kiosk flow” cập nhật bảng này ngay.</p><div class="page-shell demo-scroll"><section class="overview-po-list" data-ct="full"></section></div></section>
+      <section class="demo-page" id="kiosk"><div class="demo-live">
+        <div>
+          <div class="esp" id="esp" tabindex="0" aria-label="Kiosk ESP32 mô phỏng — phím 0-9, * và #">
+            <div class="esp-lcd" aria-live="polite">
+              <div class="esp-head"><span>KIOSK DEMO<small>ID 001</small></span><span class="esp-clock" id="espClock">--:--</span><span class="esp-wifi" title="Wi-Fi + máy chủ (mô phỏng)"><i></i><i></i><i></i></span></div>
+              <div class="esp-body" id="espBody"></div>
+              <div class="esp-foot"><span id="espFootL"></span><span id="espFootR"></span></div>
+            </div>
+            <div class="esp-keys" id="espKeys"></div>
+            <div class="esp-label">MESFLOW · KIOSK</div>
+          </div>
+          <div class="demo-sim">
+            <button class="btn" type="button" id="scanEmp">▣ Quét thẻ nhân viên mẫu (Nguyễn An · NV-014)</button>
+            <button class="btn" type="button" id="scanOp">▣ Quét QR công đoạn mẫu (PO-DEMO-24018 · OP20)</button>
+          </div>
+        </div>
+        <div>
+          <p class="demo-note">Thứ tự thật của kiosk: quét thẻ → quét QR công đoạn (tự bắt đầu). Kết thúc: quét lại thẻ → nhập Đạt, Lỗi bằng bàn phím (* xóa, # tiếp) → # xác nhận. Không có request nào được gửi tới MESFlow thật.</p>
+          <div class="page-shell demo-scroll"><section class="overview-po-list" data-ct="live"></section></div>
+          <h3>Sự kiện kiosk (mô phỏng)</h3><ol class="demo-log" id="demoLog"></ol>
+        </div>
+      </div></section>
+      <section class="demo-page" id="exceptions"><p class="demo-note">Ngoại lệ được hiển thị để quản lý xử lý; trang demo không cho phép ghi chỉnh sửa.</p>
+        <div class="panel"><div class="panel-head"><h2>Thiếu scan kết thúc · PO-DEMO-24021 / OP10</h2><em class="pc-state warning"><i></i>CẦN CHÚ Ý</em></div><p>Phiên mở 2h18 · nhân viên Trần Minh (mẫu) · cần xác minh trước khi điều chỉnh.</p></div><br>
+        <div class="panel"><div class="panel-head"><h2>Sản lượng 0 · PO-DEMO-24018 / OP30</h2><em class="pc-state warning"><i></i>CẦN CHÚ Ý</em></div><p>Đã dừng phiên nhưng chưa ghi sản lượng.</p></div></section>
+      <section class="demo-page" id="productivity"><p class="demo-note">So sánh nhanh theo nhân viên và Operation (dữ liệu mẫu).</p>
+        <div class="panel"><b>Nguyễn An · 94%</b><div class="pc-progress"><i style="width:94%"></i></div><small>OP20 · 505 pcs · 3h48</small></div><br>
+        <div class="panel"><b>Trần Minh · 88%</b><div class="pc-progress"><i style="width:88%"></i></div><small>OP10 · 412 pcs · 4h11</small></div><br>
+        <div class="panel"><b>Lê Bình · 103%</b><div class="pc-progress"><i style="width:100%"></i></div><small>OP40 · 450 pcs · 3h05</small></div></section>
+    </main>
+  </div>
+</div>
+<div class="sidebar-overlay" id="menuOverlay"></div>
+<div class="demo-walk" id="walk"><h3>Bắt đầu tại đây</h3><p id="walk-copy"></p><div class="actions"><button class="btn" id="walk-close" type="button">Đóng</button><button class="btn primary" id="walk-next" type="button">Bước tiếp →</button></div></div>
 <script>
 (()=>{
+const $=s=>document.querySelector(s),esc=v=>String(v).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const pages=['overview','kiosk','exceptions','productivity'];
+const titles={overview:['Tổng quan sản xuất','Sản lượng, tiến độ theo Production Order · dữ liệu mẫu'],kiosk:['Kiosk flow','Kiosk ESP32 mô phỏng + Tổng quan cập nhật trực tiếp'],exceptions:['Ngoại lệ','Trung tâm ngoại lệ · dữ liệu mẫu'],productivity:['Năng suất','Theo nhân viên / Operation · dữ liệu mẫu']};
 const labels=[
 '1/4 — Xem “Tổng quan” để biết ai đang làm Operation nào và tiến độ trong ca.',
-'2/4 — Mở “Kiosk flow”, bấm Mô phỏng quét để đi qua luồng thẻ nhân viên → Operation → hoàn tất.',
+'2/4 — Mở “Kiosk flow”: quét thẻ mẫu, quét QR công đoạn, rồi quét lại thẻ và nhập sản lượng bằng bàn phím kiosk.',
 '3/4 — Mở “Ngoại lệ” để thấy các trường hợp cần quản lý xác minh trước khi sửa.',
-'4/4 — Mở “Năng suất” để so sánh mức đạt theo nhân viên / Operation.'
-];
-let step=+(sessionStorage.getItem('mesflow-demo-step')||0);
-function open(id){document.querySelectorAll('.page').forEach(x=>x.classList.toggle('active',x.id===id));document.querySelectorAll('.navbtn').forEach(x=>x.classList.toggle('active',x.dataset.page===id));}
-document.querySelectorAll('.navbtn').forEach(b=>b.onclick=()=>open(b.dataset.page));
-function paint(){document.querySelector('#walk-copy').textContent=labels[step];}
-document.querySelector('#walk-next').onclick=()=>{step=(step+1)%pages.length;sessionStorage.setItem('mesflow-demo-step',step);open(pages[step]);paint()};
-document.querySelector('#walk-close').onclick=()=>document.querySelector('#walk').hidden=true;
-let scan=+(sessionStorage.getItem('mesflow-demo-scan')||0);
-const scanTitles=['1. Quét thẻ nhân viên','2. Quét Operation','3. Session đang chạy','4. Hoàn tất Operation'];
-const scanCopy=['Nguyễn An · NV-014','PO-24018 · Part A12 · OP20','Bắt đầu 09:12 · sản lượng hiện tại 320','Ghi thêm 40 pcs · tổng 360 · thời gian 01:24'];
-function paintScan(){document.querySelector('#scan-title').textContent=scanTitles[scan];document.querySelector('#scan-copy').textContent=scanCopy[scan];document.querySelector('#scan-next').textContent=scan===3?'Chạy lại demo':'Mô phỏng quét';document.querySelectorAll('.dot').forEach((d,i)=>d.classList.toggle('on',i<=scan));}
-document.querySelector('#scan-next').onclick=()=>{scan=(scan+1)%4;sessionStorage.setItem('mesflow-demo-scan',scan);paintScan()};
-document.querySelector('#reset').onclick=()=>{sessionStorage.removeItem('mesflow-demo-step');sessionStorage.removeItem('mesflow-demo-scan');step=0;scan=0;open('overview');document.querySelector('#walk').hidden=false;paint();paintScan()};
-paint();paintScan();
+'4/4 — Mở “Năng suất” để so sánh mức đạt theo nhân viên / Operation.'];
+// ---- synthetic demo state (sessionStorage only) ----
+const SEED=()=>({screen:'idle',qty:'',good:0,defect:0,rework:0,msg:'',session:null,log:[],pos:[
+ {code:'PO-DEMO-24018',product:'Ghế gỗ mẫu',due:'20/12',ops:[
+  {id:'a10',code:'OP10',name:'Cắt phôi',part:'A12 Chân ghế',plan:500,done:480,defect:4,rework:0,workers:[]},
+  {id:'a20',code:'OP20',name:'Chà nhám',part:'A12 Chân ghế',plan:500,done:320,defect:6,rework:2,workers:[]},
+  {id:'a30',code:'OP30',name:'Lắp ráp',part:'A12 Chân ghế',plan:500,done:120,defect:0,rework:0,workers:[]}]},
+ {code:'PO-DEMO-24021',product:'Bàn mẫu',due:'27/12',ops:[
+  {id:'b10',code:'OP10',name:'Cắt mặt bàn',part:'B03 Mặt bàn',plan:300,done:185,defect:3,rework:1,workers:[{name:'Trần Minh',no:'NV-022',at:'09:31'}]},
+  {id:'b20',code:'OP20',name:'Sơn phủ',part:'B03 Mặt bàn',plan:300,done:0,defect:0,rework:0,workers:[]}]}]});
+const EMP={name:'Nguyễn An',no:'NV-014'},OPID='a20';
+const QTY_TITLE={good:'SẢN PHẨM ĐẠT',defect:'SẢN PHẨM LỖI',rework:'LỖI SỬA ĐƯỢC'};
+let st;try{st=JSON.parse(sessionStorage.getItem('mesflow-demo-scan')||'null')}catch(e){st=null}
+if(!st||!st.pos)st=SEED();
+let step=+(sessionStorage.getItem('mesflow-demo-step')||0)%4,timer=null;
+const save=()=>sessionStorage.setItem('mesflow-demo-scan',JSON.stringify(st));
+const now=()=>new Date().toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'});
+const N=v=>Number(v||0).toLocaleString('vi-VN');
+const findOp=id=>st.pos.flatMap(p=>p.ops.map(o=>Object.assign(o,{po:p.code}))).find(o=>o.id===id);
+const log=t=>{st.log.unshift({at:now(),t});st.log=st.log.slice(0,8)};
+// ---- Control Tower (same markup/classes as pages/overview.js) ----
+const opState=o=>o.done>=o.plan?'DONE':o.workers.length?'ON_TRACK':o.done?'WARNING':'WAITING';
+const stateText=s=>({CRITICAL:'CHẬM',WARNING:'CẦN CHÚ Ý',ON_TRACK:'ĐÚNG TIẾN ĐỘ',WAITING:'CHỜ ĐẦU VÀO',DONE:'HOÀN THÀNH'}[s]);
+const bar=(v,cls)=>`<div class="pc-progress ${cls.toLowerCase()}"><i style="width:${Math.min(100,v)}%"></i></div>`;
+function renderCT(){
+ const html=st.pos.map(p=>{const plan=p.ops.reduce((a,o)=>a+o.plan,0),done=p.ops.reduce((a,o)=>a+Math.min(o.done,o.plan),0),pct=done/plan*100;
+  const ps=p.ops.some(o=>o.workers.length)?'ON_TRACK':'WAITING';
+  const rows=p.ops.map(o=>{const s=opState(o),v=o.done/o.plan*100;
+   const w=o.workers.map(x=>`<div class="ov-worker is-active" role="listitem"><i aria-hidden="true"></i><span class="ov-worker-identity"><b class="ov-worker-name">${esc(x.name)}</b><small>${esc(x.no)}</small></span><span class="ov-worker-status">Đang làm ${esc(x.at)}</span></div>`).join('');
+   return `<div class="overview-op-row" data-op="${o.id}"><span><b class="row-title">${esc(o.name)}</b><small class="row-code">${esc(o.code)}</small><small>${esc(o.part)}</small></span><span><b>${v.toFixed(1)}%</b>${bar(v,s)}</span><span><small>Đạt</small><b data-done>${N(o.done)}</b></span><span><small>Lỗi</small><b>${N(o.defect)}</b></span><span><small>Sửa được</small><b>${N(o.rework)}</b></span>${w?`<section class="overview-op-workers"><small>Nhân viên</small><div class="overview-op-worker-list" role="list">${w}</div></section>`:'<span class="demo-note">Chưa có người làm</span>'}<span><em class="pc-state ${s.toLowerCase()}"><i></i>${stateText(s)}</em></span></div>`}).join('');
+  return `<details class="overview-po ${ps.toLowerCase()}" open><summary class="overview-po-sticky"><div><h2>${esc(p.code)} <small>${esc(p.product)}</small></h2><span>Hạn ${esc(p.due)}</span></div><div class="overview-po-progress"><strong>${pct.toLocaleString('vi-VN',{maximumFractionDigits:1})}%</strong>${bar(pct,ps)}</div><div class="overview-po-actions"><em class="pc-state ${ps.toLowerCase()}"><i></i>${stateText(ps)}</em></div></summary>${rows}</details>`}).join('');
+ document.querySelectorAll('[data-ct]').forEach(el=>el.innerHTML=html);
+ $('#demoLog').innerHTML=st.log.map(e=>`<li><time>${esc(e.at)}</time>${esc(e.t)}</li>`).join('')||'<li>Chưa có sự kiện — hãy quét thẻ mẫu.</li>';
+}
+// ---- ESP32 kiosk screens (texts from mesflow-esp32-kiosk esp/mesflow_app.cpp) ----
+function screen(){
+ const o=findOp(OPID),f=(l,r)=>[l||'',r||''];let b='',ft=f();
+ switch(st.screen){
+  case 'idle':b=`<div class="esp-title">QUÉT THẺ NHÂN VIÊN</div><div class="esp-line esp-muted">Đưa mã vào máy quét</div>`;break;
+  case 'worker':b=`<div class="esp-sec">NHÂN VIÊN</div><div class="esp-title">${esc(EMP.name)}</div><div class="esp-line">QUÉT CÔNG ĐOẠN</div>`;ft=f('* HỦY');break;
+  case 'started':b=`<div class="esp-sec">ĐANG LÀM</div><div class="esp-title">${esc(EMP.name)}</div><div class="esp-line">${esc(o.name)}</div><div class="esp-line esp-muted">${esc(o.po)}  ${esc(o.part)}</div>`;ft=f('* HỦY','# KẾT THÚC');break;
+  case 'good':case 'defect':case 'rework':b=`<div class="esp-sec">${QTY_TITLE[st.screen]}</div><div class="esp-qty">${esc(st.qty||'0')}</div>`;ft=f('* XÓA','# TIẾP');break;
+  case 'ask':b=`<div class="esp-rows"><div><span>LỖI TỔNG</span><b>${st.defect}</b></div></div><div class="esp-line">CÓ LỖI SỬA ĐƯỢC?</div><div class="esp-opt"><span><b>#</b>KHÔNG, TIẾP TỤC</span><span><b>1</b>CÓ, NHẬP SỐ</span></div>`;ft=f('* QUAY LẠI','# TIẾP');break;
+  case 'confirm':b=`<div class="esp-title">XÁC NHẬN</div><div class="esp-rows"><div><span>Đạt</span><b>${st.good}</b></div><div><span>Lỗi tổng</span><b>${st.defect}</b></div>${st.rework>0?`<div><span>Sửa được</span><b>${st.rework}</b></div><div><span>Phế</span><b>${st.defect-st.rework}</b></div>`:''}</div>`;ft=f('* QUAY LẠI','# XÁC NHẬN');break;
+  case 'done':b=`<div class="esp-title ok">ĐÃ GHI NHẬN</div><div class="esp-line">${esc(EMP.name)}</div><div class="esp-line">${esc(o.name)}</div><div class="esp-line">Đạt: ${st.good}</div><div class="esp-line esp-muted">QUÉT THẺ MỚI ĐỂ TIẾP TỤC</div>`;break;
+  case 'error':b=`<div class="esp-title err">LỖI</div><div class="esp-line">${esc(st.msg)}</div>`;break;
+ }
+ $('#espBody').innerHTML=b;$('#espFootL').textContent=ft[0];$('#espFootR').textContent=ft[1];
+}
+function paint(){renderCT();screen();save()}
+function go(s,ms){clearTimeout(timer);st.screen=s;st.qty='';if(ms)timer=setTimeout(()=>{st.screen='idle';paint()},ms);paint()}
+function scanEmployee(){
+ if(st.session){st.good=st.defect=st.rework=0;log('Quét thẻ NV-014 → có 1 việc đang chạy, nhập sản lượng');go('good');return}
+ log('Quét thẻ nhân viên NV-014');go('worker');
+}
+function scanOperation(){
+ if(st.screen!=='worker'){st.msg='QUET THE TRUOC';log('QR công đoạn quét trước thẻ → từ chối');go('error',2000);return}
+ const o=findOp(OPID);st.session={at:now()};o.workers=[{name:EMP.name,no:EMP.no,at:st.session.at}];
+ log(`Bắt đầu ${o.po} · ${o.code} ${o.name}`);go('started',20000);
+}
+function key(k){
+ const s=st.screen;
+ if(s==='error'){go('idle');return}
+ if(s==='worker'){if(k==='*')go('idle');return}
+ if(s==='good'||s==='defect'||s==='rework'){
+  if(/\d/.test(k)){if(st.qty.length<5)st.qty=(st.qty==='0'?'':st.qty)+k;screen();return}
+  if(k==='*'){st.qty=st.qty.slice(0,-1);screen();return}
+  if(k!=='#')return;const v=+(st.qty||0);
+  if(s==='good'){st.good=v;go('defect')}
+  else if(s==='defect'){st.defect=v;st.rework=0;go(v>0?'ask':'confirm')}
+  else{if(v<=0||v>st.defect){st.msg=v<=0?'NHẬP SỐ LỚN HƠN 0':'KHÔNG LỚN HƠN LỖI TỔNG';st.qty='';screen();$('#espBody').insertAdjacentHTML('beforeend',`<div class="esp-line" style="color:var(--err)">SỐ LƯỢNG CHƯA ĐÚNG · ${esc(st.msg)}</div>`);return}st.rework=v;go('confirm')}
+  return}
+ if(s==='ask'){if(k==='#')go('confirm');else if(k==='1')go('rework');else if(k==='*')go('defect');return}
+ if(s==='confirm'){
+  if(k==='*'||k==='2'){go(st.defect>0?'ask':'defect');return}
+  if(k==='#'||k==='1'){const o=findOp(OPID);o.done+=st.good;o.defect+=st.defect;o.rework+=st.rework;o.workers=[];st.session=null;
+   log(`Kết thúc ${o.code}: Đạt ${st.good} · Lỗi ${st.defect}${st.rework?` · Sửa được ${st.rework}`:''}`);go('done',20000)}}
+ // idle / started / done: the real firmware ignores keypad input on these screens.
+}
+// ---- wiring ----
+$('#espKeys').innerHTML=[...'123456789*0#'].map(k=>`<button type="button" data-key="${k}" class="${k==='*'||k==='#'?'red':''}" aria-label="Phím ${k}">${k}</button>`).join('');
+$('#espKeys').onclick=e=>{const b=e.target.closest('[data-key]');if(b)key(b.dataset.key)};
+$('#esp').addEventListener('keydown',e=>{const k=e.key==='Backspace'?'*':e.key==='Enter'?'#':e.key;if(/^[0-9*#]$/.test(k)){e.preventDefault();key(k)}});
+$('#scanEmp').onclick=scanEmployee;$('#scanOp').onclick=scanOperation;
+function open(id){document.querySelectorAll('.demo-page').forEach(x=>x.classList.toggle('active',x.id===id));document.querySelectorAll('[data-page]').forEach(x=>x.classList.toggle('active',x.dataset.page===id));$('#pageTitle').textContent=titles[id][0];$('#pageSubtitle').textContent=titles[id][1];document.body.classList.remove('sidebar-mobile-open')}
+document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>open(b.dataset.page));
+$('#menuToggle').onclick=()=>document.body.classList.toggle('sidebar-mobile-open');$('#menuOverlay').onclick=()=>document.body.classList.remove('sidebar-mobile-open');
+const paintWalk=()=>{$('#walk-copy').textContent=labels[step]};
+$('#walk-next').onclick=()=>{step=(step+1)%pages.length;sessionStorage.setItem('mesflow-demo-step',step);open(pages[step]);paintWalk()};
+$('#walk-close').onclick=()=>{$('#walk').hidden=true};
+$('#reset').onclick=()=>{clearTimeout(timer);sessionStorage.removeItem('mesflow-demo-step');sessionStorage.removeItem('mesflow-demo-scan');step=0;st=SEED();open('overview');$('#walk').hidden=false;paintWalk();paint()};
+const tick=()=>{$('#espClock').textContent=now()};tick();setInterval(tick,15000);
+if(st.screen!=='idle'&&!['good','defect','rework','ask','confirm'].includes(st.screen))st.screen='idle';
+paintWalk();paint();
 })();
 </script>
 </body></html>
