@@ -1,6 +1,19 @@
 # MESFlow project snapshot — 2026-12-04
 
-## Latest handoff — PR #98 request-scoped DB connection reuse: CI flake + _connect leak fix (2026-12-07, branch perf/db-request-scoped-connection-20261207, draft PR #98). NOT merged, NOT deployed
+## Latest handoff — Release 71.0.0.406 metadata bump, R1 only (2026-12-08, branch release/71.0.0.406-20261208 from main 66a781d). NOT built, NOT deployed
+- **What:** a version bump only, made with `scripts/bump-version.sh 71.0.0.406`. It changes VERSION.txt, release.json and the compose.yml default image tag, plus this note. There are no application, migration or CI changes.
+- **Release scope** (owner-approved 2026-12-08), relative to the live 71.0.0.405 / 7f041dc:
+  - #96: tests only (`tests/integration/test_standby_pg.py`).
+  - #97: a runtime fix in `app/mesflow/db/repositories/standby.py`. The standby preview/apply overlap check now hides the node's own sessions only when they come from the same activation. The owner accepted it in scope.
+  - #98: request-scoped DB connection reuse in `app/mesflow/db/connection.py` and the teardown hook in `web/app.py`. Code outside a request (CLI and workers) behaves as before.
+- **Schema:** unchanged at `0067_kiosk_client_event_scope`, with no migration files. Rolling back to the .405 image (`sha256:da15eb76…`) touches the app only and needs no DB downgrade or restore.
+- **Plan / SPEC (outside the repo):** `/home/dell/workspace/task-artifacts/mesflow-shared-release-406-spec-20261208/` (SPEC-RELEASE-406.md, BASELINE-DELTA-405-TO-406.md, SHA256SUMS).
+  - Phases: R1 metadata PR → R2 build once → R3 isolated canary → R4 VPS app-only → R5 Kimex parity → R6 Gate F requalification. Each phase needs a separate owner GO.
+  - The Kimex runbook and staged files are still pinned to 405. They must not be changed until R5/R6.
+- **Status:** R1 only. No merge, build, tag, deploy, DB operation, Kimex change or cutover has happened. The VPS is still on 71.0.0.405.
+- **Next:** CI and review on the R1 PR, then owner authorization to merge. After that, R2.
+
+## Handoff — PR #98 request-scoped DB connection reuse: CI flake + _connect leak fix (2026-12-07, branch perf/db-request-scoped-connection-20261207, PR #98). Merged to main as 66a781d (main CI 47832810136 success); ships in 71.0.0.406, not deployed
 - **Design (keep it):** option B. Inside one Flask request, `app/mesflow/db/connection.py:transaction()` reuses one idle connection. There is no pool and no cache. Each block keeps its own BEGIN/COMMIT/ROLLBACK. Nested blocks, other threads and code outside a request open their own connection. `release_request_connections` closes the connection at teardown. Auth, session_policy and RBAC are unchanged.
 - **P1 CI fail** (push run 47758685085, job 146427819196): `tests/e2e/mobile-persistent-login.spec.js:119` got GET /app → 200 instead of 302, on both attempts. The PR run 47758726378 passed. The CI artifact holds only JUnit, no trace.
   - **Cause shown by a controlled repro:** the test cleared the session cookie on the same context the /app page still ran in. Every authenticated response re-sets the session cookie (sliding idle), so a late response puts it back.
