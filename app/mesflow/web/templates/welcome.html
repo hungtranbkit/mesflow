@@ -29,6 +29,12 @@
 @media(max-width:940px){.hero-grid{grid-template-columns:1fr;gap:40px}.hero{padding-top:58px}.console{transform:none;max-width:650px}.six,.three{grid-template-columns:repeat(2,1fr)}.flow{grid-template-columns:repeat(3,1fr)}.flow-step:after{display:none}.nav-links{gap:12px}.nav-links>a:not(.btn){display:none}}
 @media(max-width:640px){.container{width:min(100% - 32px,1180px)}.nav-inner{min-height:64px}.nav-links .btn{font-size:12px;padding:0 13px;min-height:40px}.hero{padding:48px 0 68px}.hero h1{font-size:39px}.hero .lead{font-size:16px}.hero-cta .btn{width:100%}.console-body{padding:12px}.console-kpi{padding:9px}.console-kpi strong{font-size:20px}.console-title span{display:none}.six,.three,.flow,.demo-block,.faq{grid-template-columns:1fr}.section{padding:57px 0}.tile{min-height:auto}.flow-step{padding:17px}.demo-block{padding:22px}.demo-block h2{font-size:30px}.demo-points{grid-template-columns:1fr}.footer .container{display:block}.footer span{display:block;margin-bottom:5px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.btn{transition:none}.btn:hover{transform:none}}
+
+/* Landing kiosk showcase: keep the existing navy/mint theme. */
+.kiosk-showcase{padding:58px 0 70px;background:linear-gradient(145deg,#102638,#081522);border-bottom:1px solid var(--border)}
+.kiosk-showcase-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:clamp(22px,4vw,54px);align-items:center}
+.kiosk-showcase figure{margin:0;min-width:0}.kiosk-showcase img{display:block;width:100%;height:auto;border:1px solid #365668;border-radius:18px;box-shadow:0 18px 45px #0005}.kiosk-showcase figcaption{font-size:12px;color:var(--muted);margin-top:10px;line-height:1.55}.kiosk-showcase h2{font-size:clamp(27px,3vw,40px);line-height:1.2;letter-spacing:-.035em;margin:12px 0 14px}.kiosk-showcase .intro{color:var(--muted);margin:0 0 24px}.kiosk-showcase ul{list-style:none;margin:0 0 24px;padding:0;display:grid;gap:13px}.kiosk-showcase li{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;align-items:start}.kiosk-showcase li .tick{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;background:#173c3d;color:var(--mint);font-weight:800}.kiosk-showcase li strong{display:block;font-size:15px}.kiosk-showcase li p{margin:3px 0 0;color:var(--muted);font-size:14px}.kiosk-jump{color:var(--mint);font-weight:750;font-size:14px;text-underline-offset:4px}.kiosk-showcase .btn{white-space:normal;text-align:center}
+@media(max-width:760px){.kiosk-showcase{padding:42px 0 48px}.kiosk-showcase-grid{grid-template-columns:minmax(0,1fr)}.kiosk-showcase figure{order:2}.kiosk-showcase img{border-radius:12px}}
 </style>
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"SoftwareApplication","name":"MESFlow","applicationCategory":"BusinessApplication","operatingSystem":"Web","url":"https://mesflow.net/","inLanguage":"vi","description":"Phần mềm theo dõi vận hành sản xuất theo PO, Part, Operation; quét QR, sản lượng, định mức, năng suất và ngoại lệ."}
@@ -48,6 +54,7 @@
     <p class="lead">Từ lệnh sản xuất đến từng công đoạn: nhân viên quét thẻ và QR để ghi nhận thời gian, sản lượng. Quản lý theo dõi tiến độ, so định mức và xử lý ngoại lệ trên cùng một hệ thống.</p>
     <div class="hero-cta"><a href="/demo" class="btn primary">Dùng thử demo <span aria-hidden="true">→</span></a><a href="#tinh-nang" class="btn ghost">Khám phá tính năng <span aria-hidden="true">↓</span></a></div>
     <div class="trust-row"><span>PO → Part → Operation</span><span>Quét thẻ + mã QR</span><span>Báo cáo &amp; truy vết</span></div>
+    <a class="kiosk-jump" href="#thiet-bi">Khám phá thiết bị kiosk tại xưởng ↓</a>
     <p class="hero-note">Demo công khai không cần đăng nhập, không kết nối production và không có thao tác ghi lên dữ liệu thật.</p>
   </div>
   <div class="console" role="img" aria-label="Minh họa bảng theo dõi MESFlow sử dụng số liệu giả lập">
@@ -59,6 +66,23 @@
       <div class="op-card"><div class="op-top"><strong>PO-24021 / OP10</strong><small>● Đang thực hiện</small></div><div class="op-desc">Lắp ráp cụm B · Nhân viên: Bình, Huy</div><div class="progress-track"><div class="progress-fill" style="width:48%"></div></div><div class="console-bottom"><span>Tiến độ minh họa</span><span>48%</span></div></div>
       <div class="op-card"><div class="op-top"><strong>PO-24022 / OP30</strong><small>● Đang thực hiện</small></div><div class="op-desc">Kiểm tra thành phẩm · Nhân viên: Lan, Hà</div><div class="progress-track"><div class="progress-fill" style="width:91%"></div></div><div class="console-bottom"><span>Tiến độ minh họa</span><span>91%</span></div></div>
     </div>
+  </div>
+</div></section>
+<section class="kiosk-showcase" id="thiet-bi" aria-labelledby="kiosk-heading"><div class="container kiosk-showcase-grid">
+  <figure>
+    <img src="/static/landing/mesflow-kiosk-marketing.webp" width="1448" height="1086" loading="lazy" decoding="async" alt="Minh họa kiosk MESFlow vỏ đen, màn hình tiếng Việt và bàn phím số, gắn tại vị trí làm việc trong xưởng">
+    <figcaption>Ảnh minh họa sản phẩm được dựng từ ảnh thiết bị thực tế; giao diện hiển thị có thể khác theo phiên bản firmware.</figcaption>
+  </figure>
+  <div>
+    <span class="eyebrow">MESFlow Smart Kiosk</span>
+    <h2 id="kiosk-heading">Kết nối người vận hành với từng công đoạn ngay tại xưởng.</h2>
+    <p class="intro">Thiết bị ESP32 kết hợp màn hình tiếng Việt, bàn phím vật lý và máy quét mã, hỗ trợ ghi nhận công việc trực tiếp vào hệ thống MESFlow.</p>
+    <ul>
+      <li><span class="tick" aria-hidden="true">✓</span><div><strong>Quét thẻ nhân viên và QR công đoạn</strong><p>Nhận diện nhân viên và công đoạn cần thực hiện.</p></div></li>
+      <li><span class="tick" aria-hidden="true">✓</span><div><strong>Ghi nhận tại vị trí làm việc</strong><p>Thao tác với bàn phím và theo dõi hướng dẫn trên màn hình.</p></div></li>
+      <li><span class="tick" aria-hidden="true">✓</span><div><strong>Cài đặt kết nối và menu khôi phục</strong><p>Hỗ trợ cấu hình Wi-Fi, thử lại mạng và đồng bộ theo chức năng thiết bị.</p></div></li>
+    </ul>
+    <a class="btn ghost" href="/demo">Trải nghiệm luồng kiosk trong demo <span aria-hidden="true">→</span></a>
   </div>
 </div></section>
 <section class="section" id="van-de"><div class="container">
