@@ -170,9 +170,15 @@ def dashboard_day():
         if raw_po not in (None,''):
             try: po_id=int(raw_po)
             except (TypeError,ValueError): raise ValueError('po_id phải là số nguyên') from None
-        return jsonify(ok=True,**DashboardRepository().daily_dashboard(
-            request.args.get('date') or request.args.get('shift_date'),
-            int(request.args.get('limit',1000)),po_id=po_id))
+        repo=DashboardRepository()
+        date=request.args.get('date') or request.args.get('shift_date')
+        limit=int(request.args.get('limit',1000))
+        data=repo.daily_dashboard(date,limit,po_id=po_id)
+        if request.args.get('include_support') == '1':
+            from mesflow.domain.policy import SUPPORT_TYPES
+            data['support_items']=repo.daily_progress(date,limit,calendar_day=True,
+                po_id=po_id,operation_types=SUPPORT_TYPES)
+        return jsonify(ok=True,**data)
     except Exception as exc: return error(exc)
 
 @bp.get('/dashboard/recent-activity')
