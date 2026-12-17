@@ -93,18 +93,19 @@ def test_early_morning_session_before_shift_anchor_is_listed_for_its_calendar_da
     assert row['id'] in {item['session_id'] for item in response.json()['sessions']}
 
 
-def test_daily_dashboard_opt_in_support_labor(db, api, seeded_factory):
+@pytest.mark.parametrize('operation_type,status', [('SETUP','OPEN'), ('SETUP','CLOSED'), ('REWORK','CLOSED')])
+def test_daily_dashboard_opt_in_support_labor(db, api, seeded_factory, operation_type, status):
     g = seeded_factory
     # The isolated fixture's operation becomes a support operation.
-    db.execute("UPDATE operations SET operation_type='SETUP' WHERE id=%s",
-               (g['operation_id'],))
+    db.execute("UPDATE operations SET operation_type=%s WHERE id=%s",
+               (operation_type,g['operation_id']))
     start = datetime(2026, 8, 6, 8, 0, tzinfo=HCM)
-    end = datetime(2026, 8, 6, 9, 0, tzinfo=HCM)
+    end = None if status == 'OPEN' else datetime(2026, 8, 6, 9, 0, tzinfo=HCM)
     row = db.execute("""INSERT INTO work_sessions(employee_id,operation_id,station_id,device_uuid,status,
                       started_at,ended_at,good_qty,defect_qty,start_request_id,finish_request_id)
-                      VALUES(%s,%s,%s,'docker-e2e','CLOSED',%s,%s,0,0,%s,%s) RETURNING id""",
-                     (g['employee_id'],g['operation_id'],g['station_id'],start,end,
-                      f"start-support-{g['suffix']}",f"finish-support-{g['suffix']}")).fetchone()
+                      VALUES(%s,%s,%s,'docker-e2e',%s,%s,%s,0,0,%s,%s) RETURNING id""",
+                     (g['employee_id'],g['operation_id'],g['station_id'],status,start,end,
+                      f"start-support-{g['suffix']}",None if status == 'OPEN' else f"finish-support-{g['suffix']}")).fetchone()
     url = 'http://mesflow-test-api:8080/api/dashboard/day?date=2026-08-06&limit=1000'
     default = api.get(url, timeout=10)
     expanded = api.get(url + '&include_support=1', timeout=10)
@@ -114,6 +115,9 @@ def test_daily_dashboard_opt_in_support_labor(db, api, seeded_factory):
     assert g['operation_id'] not in {x['operation_id'] for x in after['items']}
     assert row['id'] in {x['session_id'] for x in after['sessions']}
     support = next(x for x in after['support_items'] if x['operation_id'] == g['operation_id'])
-    assert support['operation_type'] == 'SETUP'
+    assert support['operation_type'] == operation_type
     assert support['session_count'] >= 1
+    assert support['open_session_count'] == (1 if status == 'OPEN' else 0)
+    assert support['day_work_seconds'] > 0
+    assert before['items'] == after['items']
     assert support['day_good_qty'] == support['day_defect_qty'] == 0
