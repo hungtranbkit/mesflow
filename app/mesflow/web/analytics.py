@@ -176,8 +176,13 @@ def dashboard_day():
         data=repo.daily_dashboard(date,limit,po_id=po_id)
         if request.args.get('include_support') == '1':
             from mesflow.domain.policy import SUPPORT_TYPES
+            # Skip the extra rollup on production-only days. Session rows do
+            # not expose operation_type, so unknown membership must fail open.
+            production_ids={x['operation_id'] for x in data['items']}
             data['support_items']=repo.daily_progress(date,limit,calendar_day=True,
-                po_id=po_id,operation_types=SUPPORT_TYPES)
+                po_id=po_id,operation_types=SUPPORT_TYPES) if any(
+                    x['operation_id'] not in production_ids for x in data['sessions']
+                ) else []
         return jsonify(ok=True,**data)
     except Exception as exc: return error(exc)
 
