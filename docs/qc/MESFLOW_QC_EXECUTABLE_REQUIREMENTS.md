@@ -328,12 +328,12 @@ this was verified against).
 - **Safety**: local_dev+demo+prodtest
 - **Source Reference**: STATE_MACHINES.yaml exception_record.concurrency
 
-### QC-EXEC-EXC-003 — a session correction from the exception drawer does not auto-resolve the exception
+### QC-EXEC-EXC-003 — a session correction from the exception drawer reconciles the exception immediately
 - **Feature**: exception_center
 - **Role**: supervisor
 - **Preconditions**: an OPEN ZERO_QUANTITY_LONG exception on a real session
 - **Action**: `POST /api/session-exceptions/<id>/correct-session {good_qty:5, reason:"..."}`, then `GET /api/exceptions/<exception_id>`
-- **Expected Result**: session corrected per REQ-SESS-004; the exception's own `status` is unchanged (still OPEN/ACKNOWLEDGED) until a separate resolve call
+- **Expected Result**: session corrected per REQ-SESS-004 (good_qty becomes 5); correct-session reconciles the exception immediately: because the correction clears the anomaly condition, the response has `cleared: true`, `condition_active: false`, and the exception's final `status` is AUTO_IGNORED (or RESOLVED) — no separate resolve call is needed. If the condition were still active after the correction, the exception would remain OPEN/ACKNOWLEDGED with `cleared: false`. (Updated 2026-12-21 per owner decision: the previous text demanded the exception stay OPEN/ACKNOWLEDGED until a separate resolve, but correct-session deliberately re-runs the detector reconcile after the edit — verified live on ProdTest, exception OPEN → AUTO_IGNORED with auto_ignore_reason=CONDITION_NO_LONGER_TRUE — so the old expectation was outdated, not a product bug.)
 - **Executor**: api
 - **Priority**: P1
 - **Safety**: local_dev+demo+prodtest
