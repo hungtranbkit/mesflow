@@ -2956,8 +2956,8 @@ Bảng điều kiện phát hiện đầy đủ ở §9.1; vòng đời ở §5.
 - **Đầu vào**: cùng hình dạng như REQ-SESS-004/005 (đây mở cùng luồng sửa, chỉ khác là theo ngữ cảnh từ ngoại lệ).
 - **Kích hoạt bởi**: `POST /session-exceptions/<id>/correct-session`.
 - **Luồng chính**: áp dụng quy tắc của REQ-SESS-004/005; modal/drawer **không** tự đóng khi lưu (yêu cầu UI ở §17) để người dùng thấy trạng thái trước/sau.
-- **Kết quả mong đợi**: session được sửa đúng như REQ-SESS-004 mô tả; bản thân ngoại lệ không tự động resolve chỉ bởi hành động này (vẫn cần một lệnh gọi `resolve` tường minh riêng — xác minh điều này đúng thay vì giả định).
-- **Chuyển trạng thái**: phía session theo REQ-SESS-004; phía ngoại lệ không đổi trừ khi được resolve riêng.
+- **Kết quả mong đợi**: session được sửa đúng như REQ-SESS-004 mô tả; việc sửa sau đó reconcile ngoại lệ ngay (cùng detector reconcile mà mọi lần tải danh sách và `resolve` dùng): nếu điều kiện bất thường không còn đúng, response báo `cleared: true`, `condition_active: false`, và ngoại lệ kết thúc ở AUTO_IGNORED (hoặc RESOLVED), không cần gọi `resolve` riêng; nếu điều kiện vẫn còn đúng, ngoại lệ giữ OPEN/ACKNOWLEDGED với `cleared: false`. (Đã xác minh trực tiếp 2026-12-21; thay thế giả định cũ rằng luôn cần resolve riêng.)
+- **Chuyển trạng thái**: phía session theo REQ-SESS-004; phía ngoại lệ theo reconcile — OPEN/ACKNOWLEDGED → AUTO_IGNORED/RESOLVED khi việc sửa làm hết điều kiện, ngược lại không đổi.
 - **Kiểm tra hợp lệ**: giống REQ-SESS-004.
 - **Lỗi**: giống REQ-SESS-004.
 - **Ranh giới**: giống REQ-SESS-004.
@@ -3493,8 +3493,8 @@ schema ở §20. Mọi giá trị tham chiếu đều lấy được từ dữ l
 
 1. Một session đóng 0/0 sau khi mở >4h. **Kỳ vọng**: `ZERO_QUANTITY_LONG` (MEDIUM) xuất hiện ở Trung tâm ngoại lệ (REQ-EXC-001).
 2. Supervisor acknowledge nó (`OPEN→ACKNOWLEDGED`, REQ-EXC-002).
-3. Supervisor sửa session trực tiếp từ chi tiết ngoại lệ (REQ-EXC-003).
-4. Supervisor resolve ngoại lệ (`→RESOLVED`). **Kỳ vọng**: không còn "active" nữa (BR-015); một lần xảy ra lại mới sẽ mở một bản ghi mới, không bao giờ mở lại bản ghi này.
+3. Supervisor sửa session trực tiếp từ chi tiết ngoại lệ (REQ-EXC-003). **Kỳ vọng**: việc sửa reconcile ngoại lệ — vì điều kiện sản lượng bằng 0 đã hết, ngoại lệ kết thúc ở AUTO_IGNORED (`cleared: true`), không cần resolve riêng.
+4. Nếu điều kiện vẫn còn đúng, supervisor resolve ngoại lệ tường minh (`→RESOLVED`). **Kỳ vọng**: không còn "active" nữa (BR-015); một lần xảy ra lại mới sẽ mở một bản ghi mới, không bao giờ mở lại bản ghi này.
 
 ### JOURNEY-007 — Năng suất Nhân viên: dữ liệu session → KPI/bảng/wallboard phải khớp nhau
 

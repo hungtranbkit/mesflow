@@ -2551,8 +2551,8 @@ Full detection-condition table is §9.1; lifecycle is §5.4/§5.5.
 - **Input**: same shape as REQ-SESS-004/005 (this opens the same correction flow, just contextually from the exception).
 - **Trigger**: `POST /session-exceptions/<id>/correct-session`.
 - **Main flow**: applies REQ-SESS-004/005's rules; the modal/drawer does **not** auto-close on save (§17 UI requirement) so the user sees the before/after state.
-- **Expected output**: session corrected exactly as REQ-SESS-004 describes; the exception itself is not automatically resolved by this action alone (a separate explicit `resolve` call is still required — verify this is true rather than assumed).
-- **State transition**: session-side per REQ-SESS-004; exception-side unchanged unless separately resolved.
+- **Expected output**: session corrected exactly as REQ-SESS-004 describes; the correction then reconciles the exception immediately (the same detector reconcile every list load and `resolve` use): if the anomaly condition no longer holds, the response reports `cleared: true`, `condition_active: false`, and the exception ends AUTO_IGNORED (or RESOLVED) with no separate `resolve` call needed; if the condition still holds, the exception remains OPEN/ACKNOWLEDGED with `cleared: false`. (Verified live 2026-12-21; supersedes the earlier assumption that a separate resolve was always required.)
+- **State transition**: session-side per REQ-SESS-004; exception-side per reconcile — OPEN/ACKNOWLEDGED → AUTO_IGNORED/RESOLVED when the correction clears the condition, otherwise unchanged.
 - **Validation**: same as REQ-SESS-004.
 - **Errors**: same as REQ-SESS-004.
 - **Boundary**: same as REQ-SESS-004.
@@ -3085,8 +3085,8 @@ schema. Every referenced value can be taken from §13's sample data.
 
 1. A session closes 0/0 after >4h open. **Expect**: `ZERO_QUANTITY_LONG` (MEDIUM) appears in the Exception Center (REQ-EXC-001).
 2. Supervisor acknowledges it (`OPEN→ACKNOWLEDGED`, REQ-EXC-002).
-3. Supervisor corrects the session directly from the exception detail (REQ-EXC-003).
-4. Supervisor resolves the exception (`→RESOLVED`). **Expect**: no longer "active" (BR-015); a fresh recurrence opens a new record, never reopens this one.
+3. Supervisor corrects the session directly from the exception detail (REQ-EXC-003). **Expect**: the correction reconciles the exception — since the zero-quantity condition is cleared, it ends AUTO_IGNORED (`cleared: true`) with no separate resolve needed.
+4. If the condition had still been active, the supervisor resolves the exception explicitly (`→RESOLVED`). **Expect**: no longer "active" (BR-015); a fresh recurrence opens a new record, never reopens this one.
 
 ### JOURNEY-007 — Employee Productivity: session data → KPI/table/wallboard must match
 
