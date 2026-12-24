@@ -64,3 +64,53 @@ def test_landing_does_not_publish_unverified_contact_channels():
                 assert href.startswith(('#', '/')), f'Contact link needs ownership evidence: {href}'
 
     Links().feed(WELCOME)
+
+
+def test_landing_has_share_preview_and_favicon_assets():
+    for marker in (
+        'property="og:image" content="https://mesflow.net/static/landing/og-image.png"',
+        'name="twitter:card" content="summary_large_image"',
+        'rel="icon" href="/favicon.ico"',
+        'rel="apple-touch-icon" href="/static/landing/apple-touch-icon.png"',
+    ):
+        assert marker in WELCOME
+    landing = ROOT / "app/mesflow/web/static/landing"
+    og = (landing / "og-image.png").read_bytes()
+    assert og[:8] == b"\x89PNG\r\n\x1a\n"
+    # IHDR width/height: 1200x630 share preview.
+    assert int.from_bytes(og[16:20], "big") == 1200
+    assert int.from_bytes(og[20:24], "big") == 630
+    assert (landing / "favicon.ico").read_bytes()[:4] == b"\x00\x00\x01\x00"
+    assert (landing / "favicon.svg").is_file()
+    assert (landing / "apple-touch-icon.png").is_file()
+
+
+def test_sitemap_and_favicon_routes_are_public_and_marketing_only():
+    block = _route_block("@app.get('/welcome')", "@app.get('/')")
+    assert "@app.get('/favicon.ico')" in block
+    assert "@app.get('/sitemap.xml')" in block
+    assert "https://mesflow.net/</loc>" in block
+    assert "https://mesflow.net/demo</loc>" in block
+    for private in ("/app</loc>", "/login</loc>", "/kiosk</loc>", "/reports</loc>"):
+        assert private not in block
+
+
+def test_landing_readiness_checklist_is_client_only_no_fake_contact():
+    assert 'id="readiness-form"' in WELCOME
+    assert 'id="readiness-copy"' in WELCOME
+    assert "không gửi đi đâu" in WELCOME
+    assert "navigator.clipboard.writeText" in WELCOME
+    # No invented contact channel or pricing sneaks in with the checklist.
+    for forbidden in ("mailto:", "tel:", "zalo.me", "bảng giá", "₫", "VNĐ"):
+        assert forbidden not in WELCOME.lower() if forbidden.isalpha() else forbidden not in WELCOME
+
+
+def test_landing_reports_link_warns_login_required():
+    assert 'href="/reports">Tạo báo cáo (cần đăng nhập)</a>' in WELCOME
+
+
+def test_demo_has_share_meta_and_mobile_table_scroll():
+    assert 'rel="canonical" href="https://mesflow.net/demo"' in DEMO
+    assert 'property="og:image"' in DEMO
+    assert 'class="table-wrap"' in DEMO
+    assert "aria-current" in DEMO

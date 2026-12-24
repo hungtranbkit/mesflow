@@ -39,7 +39,7 @@ for(const viewport of [{width:1366,height:768},{width:390,height:844},{width:320
   await page.locator('#support-question').press('Escape');await expect(launch).toBeFocused();await expect(page.locator('#support-panel')).toBeHidden();
   await launch.click();await expect(page.locator('.support-message.user').last()).toContainText('thời tiết');
   await page.reload();await launch.click();await expect(page.locator('.support-message')).toHaveCount(1);
-  await expect(page.getByRole('link',{name:'Tạo báo cáo',exact:true})).toHaveAttribute('href','/reports');
+  await expect(page.getByRole('link',{name:'Tạo báo cáo (cần đăng nhập)',exact:true})).toHaveAttribute('href','/reports');
   await context.close();
  });
  test(`optional AI is explicit, contextual, private and cancellable ${viewport.width}`,async({browser,baseURL})=>{
