@@ -73,3 +73,18 @@ def test_nginx_patch_preserves_all_existing_proxy_and_auth_routes():
         module.prepare(patched)
     with pytest.raises(ValueError):
         module.prepare('unrecognized configuration')
+
+
+def test_public_sitemap_and_favicon_serve_without_session(client):
+    sitemap = client.get('/sitemap.xml')
+    assert sitemap.status_code == 200
+    assert sitemap.mimetype == 'application/xml'
+    assert b'<loc>https://mesflow.net/</loc>' in sitemap.data
+    assert b'<loc>https://mesflow.net/demo</loc>' in sitemap.data
+    assert b'/app</loc>' not in sitemap.data
+    favicon = client.get('/favicon.ico')
+    assert favicon.status_code == 200
+    assert favicon.data[:4] == b'\x00\x00\x01\x00'
+    og = client.get('/static/landing/og-image.png')
+    assert og.status_code == 200
+    assert og.data[:8] == b'\x89PNG\r\n\x1a\n'
