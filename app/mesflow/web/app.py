@@ -336,6 +336,25 @@ def create_app():
     def welcome_page():
         return render_template('welcome.html', version=__version__)
 
+    @app.get('/favicon.ico')
+    def favicon():
+        return send_from_directory(
+            Path(app.static_folder) / 'landing', 'favicon.ico',
+            mimetype='image/x-icon')
+
+    @app.get('/sitemap.xml')
+    def sitemap():
+        # Public marketing surfaces only; /welcome canonicalises to / and
+        # authenticated app routes must never be advertised to crawlers.
+        body = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            '  <url><loc>https://mesflow.net/</loc></url>\n'
+            '  <url><loc>https://mesflow.net/demo</loc></url>\n'
+            '</urlset>\n'
+        )
+        return app.response_class(body, mimetype='application/xml')
+
     @app.get('/demo')
     def showcase_demo_page():
         return render_template('demo_showcase.html', version=__version__)
