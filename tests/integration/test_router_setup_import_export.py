@@ -326,10 +326,8 @@ def test_hai_part_cung_ten_cong_doan_khong_dung_chung_tem(api, po, db):
         (po_id,)).fetchall()
     for row in rows:
         assert by_operation[int(row['id'])] == f"WF|OPID|{row['id']}"
-        if row['operation_type'] != 'SETUP':
-            assert row['qr'].startswith('WF|OP|')
-        if row['operation_type'] == 'SETUP':
-            assert row['qr'] == f"WF|OPID|{row['id']}"
+        # QR-002: every newly cloned row stores the immutable id payload.
+        assert row['qr'] == f"WF|OPID|{row['id']}"
     # Hai Part cùng tên công đoạn -> hai chuỗi khác nhau.
     payloads = [by_operation[int(r['id'])] for r in rows]
     assert len(payloads) == len(set(payloads))
@@ -634,8 +632,8 @@ def test_re_import_points_the_export_at_the_new_file(api, real_po, real_workbook
         assert payload_by_id[int(row['id'])] == f"WF|OPID|{row['id']}"
         if row['operation_type'] == 'SETUP':
             assert row['qr'] == f"WF|OPID|{row['id']}"
-    assert any('GHẾ KHÔNG TAY' in row['qr'] for row in rows
-               if row['operation_type'] != 'SETUP')
+    # QR-002: stored labels are short ASCII ids, never product names/codes.
+    assert all(row['qr'] == f"WF|OPID|{row['id']}" for row in rows)
 
     duplicate = api.post(f'{BASE_URL}/api/templates/import-workbook', files=files,
                          data={'confirm': '1'}, timeout=600)
