@@ -1,5 +1,6 @@
 from __future__ import annotations
 from typing import Any
+import uuid
 from datetime import datetime
 from mesflow.core.time_policy import parse_datetime_utc
 from psycopg import sql
@@ -10,6 +11,7 @@ from .production_state import reconcile_operation_and_po, lock_production_order_
 from .dependency_graph import validate_operation_dependencies
 from .setup_ops import SETUP_CODE_SUFFIX, display_key_sql
 from mesflow.domain.policy import SETUP_TYPE
+from mesflow.domain.qr_identity import new_operation_qr
 from mesflow.domain.trace import record_event
 
 class EmployeeRepository(BaseRepository):
@@ -316,9 +318,40 @@ class OperationRepository(BaseRepository):
         data=self._validate_flow(data)
         validate_operation_dependencies(None,int(data.get('production_order_id') or 0),data.get('predecessor_operation_id'),data.get('input_source_operation_id') if data.get('input_flow_enabled') else None)
         code=str(data.get('code','')).strip().upper()
-        if code: data.setdefault('qr',f'WF|OP|{code}')
-        _assert_legacy_qr_unambiguous(code,data.get('qr'))
-        return super().create(data)
+        explicit_qr=str(data.get('qr') or '').strip()
+        if explicit_qr:
+            # Caller supplied a label identity (e.g. importing an already
+            # printed label): keep it, but it must not make a legacy label
+            # ambiguous.
+            data['qr']=explicit_qr
+            _assert_legacy_qr_unambiguous(code,explicit_qr)
+            return super().create(data)
+        # New Operation, system-generated label: WF|OPID|<id>. The id only
+        # exists after INSERT and qr is NOT NULL UNIQUE, so insert with a
+        # one-off pending token and bind the OPID payload in the SAME
+        # transaction -- no reader ever sees the pending value. The legacy
+        # guard still runs on the code: reusing a code an old printed label
+        # claims would make that label ambiguous.
+        _assert_legacy_qr_unambiguous(code,'')
+        data['qr']=f'PENDING-OP-{uuid.uuid4().hex}'
+        clean={k:v for k,v in data.items() if k in self.writable_columns}
+        columns=list(clean)
+        query=sql.SQL('INSERT INTO {} ({}) VALUES ({}) RETURNING {}').format(
+            sql.Identifier(self.table),
+            sql.SQL(',').join(map(sql.Identifier,columns)),
+            sql.SQL(',').join(sql.Placeholder()*len(columns)),
+            sql.Identifier(self.id_column))
+        try:
+            with transaction() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(query,tuple(clean[c] for c in columns))
+                    new_id=cur.fetchone()[self.id_column]
+                    cur.execute('UPDATE operations SET qr=%s WHERE id=%s',
+                                (new_operation_qr(new_id),new_id))
+                    return new_id
+        except Exception as exc:
+            if getattr(exc,'sqlstate',None)=='23505': raise ConflictError(str(exc)) from exc
+            raise
 
     def update(self,entity_id,data):
         clean=dict(data or {})
@@ -860,10 +893,14 @@ class TemplateTreeRepository:
                     # Danh tính nguồn đi theo sang PO: số OP và tiêu đề ĐÚNG NHƯ
                     # TRÊN GIẤY là thứ thợ đứng máy đọc, còn `code` chỉ là mã nội
                     # bộ. Tổng thời gian dự kiến là số liệu NGUỒN, không suy lại.
-                    (po['id'],part_id,equipment_id,op_code,op['name'],op['sort_order'],f'WF|OP|{op_code}',float(op.get('standard_seconds_per_unit') or 0),float(op.get('repair_cycle_time_seconds_per_unit') or 0),None,
+                    (po['id'],part_id,equipment_id,op_code,op['name'],op['sort_order'],f'PENDING-OP-{uuid.uuid4().hex}',float(op.get('standard_seconds_per_unit') or 0),float(op.get('repair_cycle_time_seconds_per_unit') or 0),None,
                      op.get('source_op_no'),op.get('source_title'),
                      op.get('expected_total_seconds'),op.get('setup_source_raw')),
                 ).fetchone()
+                # New label payload is the immutable row id (WF|OPID|<id>),
+                # bound in the same transaction as the clone.
+                conn.execute('UPDATE operations SET qr=%s WHERE id=%s',
+                             (new_operation_qr(created['id']),created['id']))
                 operation_ids.append(created['id'])
                 # A Template that asks for setup arrives ready to run: the
                 # linked SETUP support Operation and its printed instruction

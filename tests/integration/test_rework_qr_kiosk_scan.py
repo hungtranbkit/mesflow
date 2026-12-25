@@ -63,7 +63,7 @@ def test_rework_operation_gets_a_real_scannable_qr_per_po_and_part(api, db, seed
     part_code = db.execute('SELECT code FROM parts WHERE id=%s', (graph['part_id'],)).fetchone()['code']
     assert rework_op['name'] == 'SỬA HÀNG'
     assert rework_op['code'] == f"REWORK-{graph['po_id']}-{part_code}"
-    assert rework_op['qr'] == f"WF|OP|{rework_op['code']}"
+    assert rework_op['qr'] == f"WF|OPID|{rework_op['id']}"
 
     # One workbench per (PO, Part), created lazily -- a second resolve reuses it.
     assert db.execute('SELECT COUNT(*) n FROM operations WHERE production_order_id=%s AND is_rework_op',
@@ -77,7 +77,7 @@ def test_rework_operation_gets_a_real_scannable_qr_per_po_and_part(api, db, seed
     listed = [x for x in labels.json()['items'] if x['code'] == rework_op['code']]
     assert listed, 'the SỬA HÀNG QR must be findable in the QR catalogue'
     assert listed[0]['qr_payload'] == f"WF|OPID|{rework_op['id']}"
-    assert rework_op['qr'] == f"WF|OP|{rework_op['code']}", 'stored legacy QR remains unchanged'
+    assert rework_op['qr'] == f"WF|OPID|{rework_op['id']}", 'new workbench label stores the row id (QR-002)'
     assert listed[0]['active'] is False, 'listed for audit, but never as a scannable label'
 
 
