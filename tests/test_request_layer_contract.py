@@ -179,6 +179,9 @@ def test_no_screen_module_calls_fetch_directly():
                        (api() chỉ đọc JSON) + logout + manifest
       wallboard-*   -- màn TV đã tự giữ bản vẽ cuối + banner "đang thử lại"
       text-guide.js -- đọc file JSON tĩnh trong /static, không phải API
+      support-assistant.js -- generated public FAQ; fetch duy nhất là deeper()
+                       opt-in tới /support/chat, credentials omit, không
+                       phải API MES/session nên không qua api()/MFNet
     """
     allowed = {
         'core/net.js': None,
@@ -187,6 +190,7 @@ def test_no_screen_module_calls_fetch_directly():
         'app.js': 7,
         'wallboard-employee-productivity.js': 2,
         'pages/text-guide.js': 1,
+        'support-assistant.js': 1,
     }
     for path in sorted(STATIC.rglob('*.js')):
         rel = path.relative_to(STATIC).as_posix()
