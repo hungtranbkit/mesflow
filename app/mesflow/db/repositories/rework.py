@@ -22,6 +22,8 @@ ones they declared repairable.
 """
 from __future__ import annotations
 from mesflow.domain.policy import REWORK_TYPE, is_production, production_only_sql, type_is_sql
+from mesflow.domain.qr_identity import new_operation_qr
+import uuid
 
 from mesflow.db.connection import transaction, fetch_all
 from mesflow.db.repositories.base import (ConflictError, NotFoundError,
@@ -76,7 +78,12 @@ def _rework_operation(cur, production_order_id: int, part_id: int):
         production_order_id,part_id,code,name,done_qty,defect_qty,rework_qty,
         repaired_qty,scrap_qty,status,sort_order,qr,operation_type)
         VALUES(%s,%s,%s,%s,0,0,0,0,0,'PLANNED',2147483647,%s,%s)
-        RETURNING *""", (production_order_id, part_id, code, "SỬA HÀNG", f"WF|OP|{code}", REWORK_TYPE))
+        RETURNING *""", (production_order_id, part_id, code, "SỬA HÀNG", f"PENDING-OP-{uuid.uuid4().hex}", REWORK_TYPE))
+    row = cur.fetchone()
+    # New label payload is the immutable row id, bound in the same
+    # transaction (qr is NOT NULL UNIQUE, id exists only after INSERT).
+    cur.execute("UPDATE operations SET qr=%s WHERE id=%s RETURNING *",
+                (new_operation_qr(row["id"]), row["id"]))
     return cur.fetchone()
 
 

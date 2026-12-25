@@ -22,6 +22,7 @@ from mesflow.db.repositories.master_data import (_validate_template_part_codes,
     _validate_template_operation_codes, TemplateValidationError)
 from mesflow.db.repositories.setup_ops import SETUP_CODE_SUFFIX
 from mesflow.domain import formula_audit
+from mesflow.domain.qr_identity import new_operation_qr
 from mesflow.db.repositories.template_imports import (TemplateImportRepository,
 
     OUTCOME_CREATED, OUTCOME_REPLACED, OUTCOME_FAILED)
@@ -203,7 +204,12 @@ def _normalize_item(item, row_number):
         'done_qty': _integer(item.get('done'), f'Dòng {row_number} done'),
         'defect_qty': _integer(item.get('defect'), f'Dòng {row_number} defect'),
         'status': status,
-        'qr': _text(item.get('qr')) or f'WF|OP|{code}',
+        # Blank qr column means the system generates the label: mark it so
+        # the import binds WF|OPID|<new id> after INSERT instead of storing
+        # the legacy code payload. An explicit qr in the file is an already
+        # printed label identity and is preserved as-is.
+        'qr': _text(item.get('qr')),
+        'qr_auto': not _text(item.get('qr')),
         'row_id': _optional_row_id(item.get('operation_row_id'), row_number),
     }
 
@@ -251,7 +257,7 @@ def export_operations():
         ['3', 'PO phải được tạo từ Template trước. Import chỉ cập nhật Operation/Part vào PO đã tồn tại.'],
         ['4', 'plan là số lượng kế hoạch của PO; done/defect/part_order phải là số nguyên không âm.'],
         ['5', 'Chế độ Gộp cập nhật theo operation_id. Chế độ Thay toàn bộ xóa dữ liệu Operation hiện tại trước khi nhập.'],
-        ['6', 'Cột qr có thể để trống; hệ thống tự sinh WF|OP|<operation_id>.'],
+        ['6', 'Cột qr có thể để trống; hệ thống tự sinh WF|OPID|<id hệ thống>.'],
         ['7', 'operation_row_id là ID hệ thống của Operation. ĐỪNG SỬA và đừng xoá cột này: '
               'nó là thứ giúp nhập lại đúng dòng kể cả khi mã đã đổi. File cũ không có cột '
               'này vẫn nhập được bình thường (hệ thống tra theo operation_id trong phạm vi PO).'],
@@ -468,7 +474,7 @@ def import_operations():
                         raise ValueError(f"Operation {row['code']} đã có lịch sử cấp đầu vào nên không thể chuyển PO/Part bằng Excel.")
                     conn.execute('''
                         UPDATE operations SET production_order_id=%s,part_id=%s,name=%s,
-                            sort_order=%s,qr=%s,updated_at=CURRENT_TIMESTAMP
+                            sort_order=%s,qr=COALESCE(NULLIF(%s,''),qr),updated_at=CURRENT_TIMESTAMP
                         WHERE id=%s
                     ''', (po['id'], part['id'], row['name'],row['part_order'], row['qr'], existing['id']))
                     updated += 1
@@ -477,15 +483,21 @@ def import_operations():
                     # Never copy its immutable OPID into the new row. Insert with
                     # this row's unique legacy payload, then bind OPID to the
                     # freshly generated operations.id in the same transaction.
-                    insert_qr = f"WF|OP|{row['code']}" if imported_opid is not None else row['qr']
+                    # Auto-generated (blank column) and cloned-OPID rows both
+                    # get a fresh WF|OPID|<new id> below; insert with a
+                    # one-off pending token (qr is NOT NULL UNIQUE). An
+                    # explicit legacy payload in the file is preserved.
+                    import uuid as _uuid
+                    auto_qr = imported_opid is not None or row.get('qr_auto')
+                    insert_qr = f"PENDING-OP-{_uuid.uuid4().hex}" if auto_qr else row['qr']
                     created = conn.execute('''
                         INSERT INTO operations(production_order_id,part_id,code,name,done_qty,
                             defect_qty,status,sort_order,qr)
                         VALUES(%s,%s,%s,%s,0,0,'PLANNED',%s,%s) RETURNING id
                     ''', (po['id'], part['id'], row['code'], row['name'],row['part_order'], insert_qr)).fetchone()
-                    if imported_opid is not None:
+                    if auto_qr:
                         conn.execute('UPDATE operations SET qr=%s WHERE id=%s',
-                                     (f'WF|OPID|{created["id"]}', created['id']))
+                                     (new_operation_qr(created['id']), created['id']))
                     inserted += 1
             total = conn.execute('SELECT COUNT(*) AS count FROM operations').fetchone()['count']
         return jsonify(ok=True, message='Đã nhập file Excel thành công.', source_type=source_type,

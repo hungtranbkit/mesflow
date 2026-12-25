@@ -75,6 +75,18 @@ OPID_PREFIX = 'WF|OPID|'
 LEGACY_PREFIX = 'WF|OP|'
 
 
+def new_operation_qr(operation_id: int) -> str:
+    """Payload stored for a newly created Operation: its immutable row id.
+
+    Every creation path (API, template clone, rework bench, tutorial seed,
+    Excel import with a blank qr column) must store this, never the legacy
+    ``WF|OP|<code>`` form: a code can be renamed or reused, an id cannot.
+    Already-printed legacy labels keep resolving through the legacy branch
+    of ``resolve_operation_id``.
+    """
+    return f'{OPID_PREFIX}{int(operation_id)}'
+
+
 def parse_operation_qr(raw: str | None) -> tuple[str, str]:
     """Tách một payload QR thành (loại, khoá).
 

@@ -12,6 +12,8 @@ Usage inside the MESFlow container:
 from __future__ import annotations
 import json, os, sys
 from mesflow.db.connection import transaction
+from mesflow.domain.qr_identity import new_operation_qr
+import uuid
 
 PREFIX="TUT39"
 PO_CODE="TUT-PO-GUIDE-39"
@@ -220,8 +222,10 @@ def seed():
                     planned_start_at,planned_end_at)
                     VALUES(%s,%s,%s,%s,0,0,0,%s,%s,%s,%s,12,
                     CURRENT_TIMESTAMP-INTERVAL '4 hours',CURRENT_TIMESTAMP+INTERVAL '4 hours') RETURNING id""",
-                    (poid,partid,code,name,status,sortn,f"WF|OP|{code}",sec))
+                    (poid,partid,code,name,status,sortn,f"PENDING-OP-{uuid.uuid4().hex}",sec))
                 operations[code]=int(row["id"])
+                cur.execute("UPDATE operations SET qr=%s WHERE id=%s",
+                            (new_operation_qr(operations[code]),operations[code]))
 
             # Material-flow relationships: CUT -> BEND -> WELD.
             cur.execute("""UPDATE operations SET input_flow_enabled=TRUE,input_source_operation_id=%s,
@@ -454,8 +458,10 @@ def seed():
                             planned_start_at,planned_end_at)
                             VALUES(%s,%s,%s,%s,0,0,0,%s,%s,%s,%s,12,
                             CURRENT_TIMESTAMP-INTERVAL '9 days',CURRENT_TIMESTAMP+INTERVAL '5 days') RETURNING id""",
-                            (poid,partid,op_code,op_name,status,sorto,f"WF|OP|{op_code}",sec))
+                            (poid,partid,op_code,op_name,status,sorto,f"PENDING-OP-{uuid.uuid4().hex}",sec))
                         new_ops[op_code]=int(row["id"])
+                        cur.execute("UPDATE operations SET qr=%s WHERE id=%s",
+                                    (new_operation_qr(new_ops[op_code]),new_ops[op_code]))
                         if prev_op_code and status=="IN_PROGRESS":
                             cur.execute("""UPDATE operations SET input_flow_enabled=TRUE,input_source_operation_id=%s,
                                 input_source_kind='GOOD',defects_consume_input=TRUE WHERE id=%s""",
